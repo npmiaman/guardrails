@@ -2,20 +2,21 @@
 
 Every person is marked once (the first time the system has a track on them). We then replay the run and ask, for each later
 reappearance after >= 2 s unseen by every camera ("event"), whether the case ended up on the right person's track there.
-Detections and embeddings are cached (data/gaps/dets.pkl) so rescoring takes seconds; --fresh redoes detection (run it once,
+Detections and embeddings are cached (data/gaps/dets.npz) so rescoring takes seconds; --fresh redoes detection (run it once,
 in the background). Nothing is tuned here: thresholds 0.8/0.9/0.97 are fixed in advance, the guardrails/ code is used as is.
 usage: gap_e2e.py [--fresh] [--steps N] [--nocal]   (--nocal: no camera calibration, so only look + travel time)
 """
-import hashlib, json, math, os, pickle, sys, time
+import hashlib, json, math, os, sys, time
 from collections import Counter, defaultdict
 import numpy as np
-sys.path.insert(0, ".")
+sys.path[:0] = [".", "eval"]
+import cache
 import guardrails.mesh as meshmod
 from guardrails.engine import CALIBRATION, Engine
 from guardrails.mesh import Mesh, Transit
 
 DIR = "data/gaps"
-CACHE = f"{DIR}/dets.pkl"
+CACHE = f"{DIR}/dets.npz"
 STEPS = int(sys.argv[sys.argv.index("--steps") + 1]) if "--steps" in sys.argv else None
 NOCAL = "--nocal" in sys.argv
 MIN_GAP, IOU, BINS = 2.0, 0.3, [(2, 5), (5, 10), (10, 30), (30, 1e9)]
@@ -26,7 +27,7 @@ if NOCAL:
     c = json.load(open(CONFIG))
     for cam in c["cameras"]: cam.pop("homography", None)
     CONFIG = f"{DIR}/cameras_nocal.json"; json.dump(c, open(CONFIG, "w"))
-cached = pickle.load(open(CACHE, "rb")) if os.path.exists(CACHE) and "--fresh" not in sys.argv else None
+cached = cache.load_looks(CACHE) if os.path.exists(CACHE) and "--fresh" not in sys.argv else None
 dets, embs = cached or ([], {})
 
 
@@ -54,7 +55,7 @@ def build_log():
         if not cached and i % 50 == 0: print(f"step {i}/{len(labels)} {time.time() - t0:.0f}s", flush=True)
     if not cached:
         print(f"{(time.time() - t0) / max(len(dets), 1) * 1000:.0f} ms per camera frame")
-        pickle.dump((dets, embs), open(CACHE, "wb"))
+        cache.save_looks(CACHE, dets, embs)
     return log, boxes, eng.graph, eng.mesh.site
 
 

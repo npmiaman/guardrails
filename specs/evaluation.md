@@ -1,35 +1,92 @@
 # Evaluation
 
 ## Scores to beat
-Measured 2026-12-21. "Right place" means within 2 m of where the person really was.
+Measured 2026-12-21. "Right place" means within 2 m of where the person really was. WILDTRACK scores are the mean and range of
+11 runs with slightly moved boxes, explained below. The Mac has not been measured that way yet. **Compare only with your own machine.**
 
 | Test | What it is | Score |
 |---|---|---|
-| WILDTRACK tuning clip | Real video, dense crowd, 4 overlapping cameras, 38 people | 82.8% right place, 6.1% wrong place, 11.1% no position. Once they moved over 2 m: 74.1% right, 9.3% wrong |
-| WILDTRACK held-out clip | Next 30 s, never used for tuning, 19 people | 98.5% right place, 0.5% wrong place, 1.0% no position. Once they moved over 2 m: 97.6% right, 0.5% wrong. (Before the runner fix: 98.8% right, 0.2% wrong) |
+| WILDTRACK tuning clip | Real video, dense crowd, 4 overlapping cameras, 38 people | **Windows, RTX 3050:** 76.8% right place (65 to 88), 8.9% wrong, 14.3% no position. **Mac:** one run, 82.8%, 6.1%, 11.1% |
+| WILDTRACK second clip (`heldout`) | Next 30 s of the same square and cameras, 19 people. **Not unseen**, see below | **Windows, RTX 3050:** 88.7% right place (80 to 96), 4.3% wrong, 7.0% no position. **Mac:** one run, 98.5%, 0.5%, 1.0%. That was a lucky run: the same code gave 82.6% on Windows |
 | Market-1501, automatic only | 1,534 cases, 6 real cameras, no ground calibration | 530 handoffs, 97.4% correct; 15.9% of later sightings linked; 0.9% of cases jumped to a stranger |
 | Market-1501, simulated perfect operator | Same, with yes/no answers | 61.5% linked; 68.7% of cases fully right; 1.9 photos looked at per case |
 
 How to read these:
 - WILDTRACK is four overlapping cameras in one square. It tests crowds, not distance between cameras.
-- The two WILDTRACK clips are 30 s each with 38 and 19 people followed. The held-out clip looks
-  easier, so do not quote it alone.
+- **There is no unseen test set.** The second clip was called held-out, but a drop in its score (98.8% to 89.1%) led to the
+  `SPRINT` limit in `site.py`, so it has been used for tuning. It is also the same place, cameras and half hour as the first,
+  and cannot show how the system does somewhere new.
+- **One run of either clip says little.** Each is 30 s with 38 and 19 people followed, and a single lost track moves the score
+  by up to 13 points. Quote the spread below, not one number.
 - For cameras far apart, Market-1501 is the honest guide: the system rarely picks the wrong person,
   but usually needs the operator.
-- Nothing here tests night, rain, Indian streets or a real hit-and-run.
+- Nothing here tests night, rain, Indian streets, vehicles or a real hit-and-run.
+
+## How steady the WILDTRACK scores are
+Moving every box edge by about 1.5 pixels at random, 11 times, with everything else the same (Windows, RTX 3050, own detections):
+
+| Clip | Code | Right place, mean (range) | Wrong place | No position |
+|---|---|---|---|---|
+| Tuning | Before | 76.7% (67 to 88) | 8.9% | 14.4% |
+| Tuning | After | 76.8% (65 to 88) | 8.9% | 14.3% |
+| Second | Before | 89.2% (82 to 96) | 4.2% | 6.6% |
+| Second | After | 88.7% (80 to 96) | 4.3% | 7.0% |
+
+"Before" is commit 2c81ac6. "After" fixes the original mark once its track is 5 s old, and lets old looks fade. Both ran on the
+same 11 variations, so each can be compared with its own twin (mean difference in points, with its standard error):
+
+| Clip | Right place | Wrong place | No position |
+|---|---|---|---|
+| Tuning | +0.2 (0.3) | 0.0 (0.2) | -0.1 (0.5) |
+| Second | -0.5 (0.7) | +0.1 (0.4) | +0.4 (0.4) |
+
+**So this fix shows no measurable gain here.** It is in because the code was wrong (a mark could drift to another person, issue
+#6) and a test shows it. The 5 s was chosen after a first version did worse on the second clip, so that clip has been tuned
+on for this too.
+
+### Runs of the second clip
+It should be run once per change, and each run noted here.
+
+| Date | Code | Right place |
+|---|---|---|
+| 2026-12-21 | Before and after the runner fix | 98.8%, 98.5% |
+| 2026-12-21 | 2c81ac6 on Windows | 82.6%; over 11 variations, see above |
+| 2026-12-21 | Fixed mark, first version (mark frozen at once): not kept | 87.2% mean of 11, wrong place 5.2% (before: 89.2% and 4.2%) |
+| 2026-12-21 | Fixed mark, as it is now | 88.7% mean of 11, wrong place 4.3% |
+
+### An unseen test set is still needed
+It must be another place, chosen before anyone looks at a score on it, never used to choose a setting, and run once per
+release with the date, commit and score added here. The footage described at the end of this page would be best.
+
+## Is 90% really 90%?
+`python eval/handoff_reliability.py` compares the probability the mesh gave each handoff with how often it was right, on both
+WILDTRACK clips:
+
+| Said | Handoffs | Average said | Right |
+|---|---|---|---|
+| 50 to 90% | 19 | 68% | 79% |
+| 90% or more (followed without asking) | 12 | 95% | 83% |
+
+**The stated probability looks too high above 90%, but twelve handoffs are too few to correct it with.** Most people never need a
+handoff here, because calibrated cameras share track numbers. On Market-1501, with 531 automatic handoffs, 97.4% were right.
+**Decision: `auto` stays at 0.9.** Raising or refitting it on twelve examples would be guessing. Repeat this on more video first.
+The Market-1501 figure is from cut-out photos, so the video figure is the one to go by, small as it is. Until there is more, the
+dashboard says "Strong match" (90% or more), "Likely" (50 to 90%) or "Possible", not a percentage it cannot back up.
 
 ## Commands
 | Command | Notes |
 |---|---|
-| `python -m pytest -q` | Unit tests. |
+| `python -m pytest -q` | Unit tests. No data, weights or GPU needed. One drives the real page in Chrome, and is skipped without it |
 | `python eval/wildtrack_e2e.py [heldout]` | Detections are cached. Add `--fresh` after changing the detector or look model, `--replay` when only `mesh.py` changed |
 | `python eval/market_mesh.py mesh 0.9 [human]` | Uses cached look vectors from `eval/market_features.py` |
-| `python eval/dashboard_e2e.py <dir>` | Clicks through the real page in Chrome. Start `server.py` first. **Has not yet passed in full** |
+| `python eval/dashboard_e2e.py <dir>` | Clicks through the real page in Chrome. Start `server.py` first. Passed 9 of 9 on 2026-12-21 (Windows, Chrome). The system followed by itself in that run, so "Yes" was not pressed there; `tests/test_server.py` covers it |
+| `python eval/handoff_reliability.py` | How far to trust the stated probability. Run `wildtrack_e2e.py` on both clips first |
+| `python eval/speed.py` | Detector speed on this machine, and what each speed-up costs |
 
 ## Getting data and weights
 | What | How |
 |---|---|
-| Models | `./get_weights.sh` |
+| Models | `./get_weights.sh` (Windows: run it in Git Bash, after creating `.venv`) |
 | WILDTRACK | `python eval/get_wildtrack.py`, again with `heldout`, then `python eval/get_ground.py` |
 | Market-1501 | [Lekim89/market1501](https://huggingface.co/datasets/Lekim89/market1501), unpacked into `data/market/`, then `python eval/market_features.py` |
 

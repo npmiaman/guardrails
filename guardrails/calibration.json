@@ -1,1 +1,14 @@
-{"person": [24.89696278799671, -15.849169301264302]}
+{
+ "person": {
+  "slope": 24.9,
+  "offset": -15.85,
+  "source": "Market-1501, the 751 training people (eval/market_mesh.py)",
+  "commit": "0d5f600"
+ },
+ "vehicle": {
+  "slope": 12.0,
+  "offset": -7.0,
+  "source": "A guess, not measured. Only sorts suggestions, never follows automatically",
+  "commit": "0d5f600"
+ }
+}
