@@ -1,6 +1,6 @@
 """Fetch 30 s from 4 WILDTRACK cameras (about 600 MB of a 6.8 GB archive) and build videos + labels.
-usage: get_wildtrack.py [heldout]   heldout = the next 30 s, never used for tuning"""
-import json, struct, subprocess, sys, zlib
+usage: get_wildtrack.py [heldout]   heldout = the next 30 s. Has influenced a design choice, so no longer unseen"""
+import json, struct, subprocess, sys, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import cv2, numpy as np
@@ -9,8 +9,15 @@ CAMS, FRAMES, out = ["C1", "C3", "C4", "C6"], range(0, 300, 5), Path("data/wildt
 videos = Path("demo")
 if "heldout" in sys.argv:
     FRAMES = range(300, 600, 5); out = videos = out / "heldout"
-out.mkdir(parents=True, exist_ok=True)
-def get(a, b): return subprocess.run(["curl", "-sfL", "--retry", "3", "-r", f"{a}-{b}", URL], capture_output=True, check=True).stdout
+out.mkdir(parents=True, exist_ok=True)         # cv2.imwrite fails silently without it
+def get(a, b):
+    d = b""
+    for _ in range(40):                        # a stalled or dropped download carries on from where it stopped
+        d += subprocess.run(["curl", "-sfL", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "30",
+                             "-r", f"{a + len(d)}-{b}", URL], capture_output=True).stdout
+        if len(d) == b - a + 1: return d
+        time.sleep(2)
+    raise RuntimeError(f"download failed at bytes {a}-{b}")
 b, files, i, prev, wrap = get(SIZE - 2_000_000, SIZE - 1), {}, 0, 0, 0
 while (i := b.find(b"PK\x01\x02", i)) >= 0:
     h = struct.unpack("<4s6H3I5H2I", b[i:i+46])
@@ -32,9 +39,10 @@ with ThreadPoolExecutor(12) as ex:
     labels = list(ex.map(label, FRAMES))
 json.dump([{c: {p["personID"]: [v[k] for k in ("xmin", "ymin", "xmax", "ymax")] for p in fr for v in p["views"]
                 if v["viewNum"] == int(c[1]) - 1 and v["xmin"] >= 0} for c in CAMS} for fr in labels], open(out / "labels.json", "w"))
-for c in CAMS:
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "2", "-pattern_type", "glob", "-i", f"{out}/{c}_*.jpg",
-                    "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", f"{videos}/{c}.mp4"], check=True)
+for c in CAMS:                                 # frames go in by pipe: ffmpeg on Windows has no glob input
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", "2", "-i", "-",
+                    "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", f"{videos}/{c}.mp4"],
+                   input=b"".join(p.read_bytes() for p in sorted(out.glob(f"{c}_*.jpg"))), check=True)
 json.dump([{str(p["personID"]): (-3 + .025 * (p["positionID"] % 480), -9 + .025 * (p["positionID"] // 480)) for p in fr}
            for fr in labels], open(out / "positions.json", "w"))
 if videos != Path("demo"):

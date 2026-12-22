@@ -3,6 +3,7 @@ import numpy as np
 
 from guardrails.mesh import Mesh, Transit
 from guardrails.site import Site
+from guardrails.tracker import Tracker
 
 CAL = {"person": (24.9, -15.85), "vehicle": (12.0, -7.0)}
 
@@ -72,3 +73,17 @@ def test_closed_case_stays_closed_and_frees_the_person():
     again = m.open_case("A", 5, "person", 0, 3, e, "test")
     assert again is not case and m.observe("B", 5, "person", 0, 3, e) == again.id
     assert m.open_case("C", 5, "person", 0, 3, e, "test") is again
+
+
+def test_cars_in_a_dense_flow_keep_their_numbers():
+    """Two lanes of slow, close cars, 5 frames a second, with the detector missing some. No looks: vehicles are tracked on movement."""
+    rng, tracker, true = np.random.default_rng(0), Tracker({"vehicle": (12.0, -7.0)}), {}
+    for f in range(60):
+        cars = [(lane, i, 60 * (i * 5 - 40 + (6 if lane else 3) * f / 5), 300 + 90 * lane) for lane in (0, 1) for i in range(12)]
+        seen = [(lane, i, x, y) for lane, i, x, y in cars if 0 < x < 1900 and rng.random() > 0.15]
+        dets = [{"kind": "vehicle", "conf": 0.8, "emb": None, "ground": None, "box": (x + dx, y - 96 + dy, x + 220 + dx, y + dy)}
+                for (_, _, x, y), (dx, dy) in zip(seen, rng.normal(0, 3, (len(seen), 2)))]
+        for (lane, i, *_), tid in zip(seen, tracker.update(f / 5, dets)):
+            true.setdefault((lane, i), []).append(tid)
+    kept = sum(max(ids.count(t) for t in set(ids)) for ids in true.values()) / sum(map(len, true.values()))
+    assert kept > 0.9

@@ -1,12 +1,14 @@
 #!/bin/sh
-# Download the model files into weights/ (about 440 MB) and check they are the ones we tested.
+# Download the model files into weights/ (about 500 MB) and check they are the ones we tested.
 set -e
 cd "$(dirname "$0")"
 mkdir -p weights/plate_det weights/plate_ocr
+# macOS has shasum, most Linux images only sha256sum, Git Bash has both
+if command -v sha256sum >/dev/null; then check() { sha256sum -c -; }; else check() { shasum -a 256 -c -; }; fi
 get() {
-  if ! echo "$2  weights/$1" | shasum -a 256 -c - >/dev/null 2>&1; then
+  if ! echo "$2  weights/$1" | check >/dev/null 2>&1; then
     curl -fL --retry 3 -o "weights/$1" "$3"
-    echo "$2  weights/$1" | shasum -a 256 -c -
+    echo "$2  weights/$1" | check
   fi
 }
 get osnet_ain_msmt17.pth \
@@ -27,5 +29,11 @@ get plate_ocr/cct_s_v2_global.onnx \
 get plate_ocr/cct_s_v2_global_plate_config.yaml \
   0335c74a305173bb6f393efed0fde03cadeaa0b649ed8e19f431016d8232d0a6 \
   https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_s_v2_global_plate_config.yaml
-# The person model is published as a Python pickle. Keep only its tensors.
-[ -f weights/osnet_ain_msmt17_safe.pt ] || .venv/bin/python eval/convert_osnet.py
+# Names Indian vehicle types, for cameras with "vehicle_types" (AIM@IISc, UVH-26, Apache-2.0)
+get uvh26_yolo11s.pt \
+  12dbeb8f6fa207d19446fa652fc4313359fbec267027c8c01641004dcf1d0150 \
+  https://huggingface.co/iisc-aim/UVH-26/resolve/main/weights/YOLOv11-S/UVH-26-MV-YOLOv11-S.pt
+# The person and vehicle type models are published as Python pickles. Keep only their tensors.
+py=.venv/bin/python; [ -x "$py" ] || py=.venv/Scripts/python.exe    # Windows
+[ -f weights/osnet_ain_msmt17_safe.pt ] || "$py" eval/convert_osnet.py
+[ -f weights/uvh26_yolo11s_safe.pt ] || "$py" eval/convert_uvh26.py

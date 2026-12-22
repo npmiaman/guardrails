@@ -1,5 +1,6 @@
 {
  "_note": "Real WILDTRACK footage (4 overlapping cameras, ETH Zurich). Positions are approximate, for the map only.",
+ "map_tiles": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
  "neighbours": 3,
  "max_link_m": 100,
  "cameras": [
