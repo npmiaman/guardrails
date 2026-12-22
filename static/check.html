@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Check</title>
+<style>
+ body{margin:0;font:16px/1.4 system-ui;background:#f3f5f8;color:#1b2330} main{max-width:1200px;margin:auto;padding:20px}
+ h1{font-size:22px;margin:0 0 4px} p{margin:4px 0 14px;color:#596579} .who,.opt{background:#fff;border-radius:8px;padding:10px}
+ .who{display:inline-block;border:3px solid #1d5fc4} .pics{display:flex;gap:4px} .who .pics img{height:210px} .opt .pics img{height:130px}
+ img{border-radius:4px;background:#dde2ea} #opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin:14px 0}
+ .opt{border:3px solid transparent;text-align:left;font:inherit;cursor:pointer;overflow:hidden} .opt[aria-pressed=true]{border-color:#118a4e;background:#e9f8f0}
+ small{color:#596579;display:block;margin-top:6px} .opt[aria-pressed=true] small::after{content:"  The same";color:#0b6a3b;font-weight:600}
+ .one{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0} .one button{border:4px solid transparent;border-radius:8px;padding:4px;background:#fff;cursor:pointer;font:inherit} .one img{height:200px;display:block} .one button[aria-pressed=true]{border-color:#c62f2f}
+ .still{position:relative;cursor:crosshair;line-height:0} .still img{width:100%} .still i{position:absolute;box-sizing:border-box;border:2px solid #1d5fc4;pointer-events:none} .still i.vehicle{border-color:#118a4e} .still i.bad{border:3px dashed #c62f2f;background:#c62f2f33}
+ .still b{position:absolute;width:18px;height:18px;margin:-9px;border-radius:50%;background:#c62f2f;border:2px solid #fff;pointer-events:none} .still b.vehicle{border-radius:3px} .modes{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px} .modes button{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid #c6ceda;background:#fff;cursor:pointer} .modes button[aria-pressed=true]{background:#1b2330;color:#fff}
+ nav{position:sticky;bottom:0;background:#f3f5f8;padding:12px 0;display:flex;gap:10px;flex-wrap:wrap} nav button{font:600 16px system-ui;padding:10px 18px;border-radius:6px;border:1px solid #c6ceda;background:#fff;cursor:pointer}
+ nav .main{background:#1d5fc4;color:#fff;border-color:#1d5fc4} button:focus-visible{outline:3px solid #6ea2ea} pre{white-space:pre-wrap;background:#fff;padding:14px;border-radius:8px} li{margin:8px 0;font-size:18px}
+</style><main id="m">Loading</main>
+<script>
+const m = document.getElementById('m'), clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+let qs, ans, at = 0, picked = new Set();
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const some = (all, n) => all.length <= n ? all : Array.from({length: n}, (_, i) => all[Math.floor((i + .5) * all.length / n)]);        // spread over the whole track
+const pics = (p, n) => el('div', {className: 'pics'}, ...some(p.pictures, n).map(x => el('img', {src: '/picture/' + encodeURIComponent(x), alt: ''})));
+const when = p => `${p.cam}, ${clock(p.first)} to ${clock(p.last)}`;
+async function save(value) {
+  const r = await fetch('/answer/' + at, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(value)});
+  if (!r.ok) return alert('Not saved. Is the program still running?');
+  ans[at] = value; at++; show();
+}
+const buttons = (...own) => el('nav', {}, ...own, el('button', {textContent: 'I cannot tell', onclick: () => save(null)}), ...(at ? [el('button', {textContent: 'Back', onclick: () => { at--; show(); }})] : []), el('button', {textContent: 'Show the score so far', onclick: done}));
+const count = () => `${at + 1} of ${qs.length}`;
+function one(q) {      // did a number stay on one of them?
+  picked = new Set(ans[at] || []);
+  const what = q.kind === 'vehicle' ? 'vehicle' : 'person', next = el('button', {className: 'main', onclick: () => save([...picked])});
+  const label = () => next.textContent = picked.size ? `Next (${picked.size} different)` : `All the same ${what}`;
+  m.replaceChildren(el('h1', {textContent: `Is this one ${what} all the way?`}), el('p', {textContent: `${count()}. From first to last, ${when(q.track)}. Click every picture that shows a different ${what} than the first one.`}),
+    el('div', {className: 'one'}, ...q.track.pictures.map((x, i) => { const b = el('button', {type: 'button', onclick: () => { picked.has(i) ? picked.delete(i) : picked.add(i); b.setAttribute('aria-pressed', picked.has(i)); label(); }}, el('img', {src: '/picture/' + encodeURIComponent(x), alt: `Picture ${i + 1}`})); b.setAttribute('aria-pressed', picked.has(i)); return b; })),
+    buttons(next));
+  label();
+}
+let mode = 'person';
+function missed(q) {      // whom did it not find?
+  let marks = [...(ans[at] || [])]; const [w, h] = q.size, next = el('button', {className: 'main', onclick: () => save(marks)});
+  const still = el('div', {className: 'still'}, el('img', {src: '/picture/' + encodeURIComponent(q.picture), alt: ''})), modes = el('div', {className: 'modes'});
+  const draw = () => {
+    still.querySelectorAll('i,b').forEach(x => x.remove());
+    q.boxes.forEach(([kind, x1, y1, x2, y2], i) => { const e = el('i', {className: kind + (marks.some(k => k[0] === 'box' && k[1] === i) ? ' bad' : '')}); Object.assign(e.style, {left: 100 * x1 / w + '%', top: 100 * y1 / h + '%', width: 100 * (x2 - x1) / w + '%', height: 100 * (y2 - y1) / h + '%'}); still.append(e); });
+    marks.filter(k => k[0] !== 'box').forEach(([x, y, kind]) => { const e = el('b', {className: kind}); Object.assign(e.style, {left: 100 * x + '%', top: 100 * y + '%'}); still.append(e); });
+    modes.replaceChildren(...[['person', 'Missed person'], ['vehicle', 'Missed vehicle'], ['box', 'Wrong or double box']].map(([id, text]) => { const b = el('button', {type: 'button', textContent: text, onclick: () => { mode = id; draw(); }}); b.setAttribute('aria-pressed', mode === id); return b; }));
+    next.textContent = marks.length ? `Next (${marks.length} marked)` : 'Nothing missed';
+  };
+  still.onclick = e => {
+    const r = still.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height, near = marks.findIndex(k => k[0] !== 'box' && Math.hypot((k[0] - x) * r.width, (k[1] - y) * r.height) < 12);
+    if (mode === 'box') {       // the smallest box there
+      const hit = q.boxes.map((b, i) => [b, i]).filter(([[, x1, y1, x2, y2]]) => x * w >= x1 && x * w <= x2 && y * h >= y1 && y * h <= y2).sort(([a], [b]) => (a[3] - a[1]) * (a[4] - a[2]) - (b[3] - b[1]) * (b[4] - b[2]))[0];
+      if (hit) { const k = marks.findIndex(v => v[0] === 'box' && v[1] === hit[1]); k < 0 ? marks.push(['box', hit[1]]) : marks.splice(k, 1); }
+    } else if (near >= 0) marks.splice(near, 1); else marks.push([Math.min(1, Math.max(0, +x.toFixed(4))), Math.min(1, Math.max(0, +y.toFixed(4))), mode]);
+    draw();
+  };
+  m.replaceChildren(el('h1', {textContent: 'Whom did it miss?'}), el('p', {textContent: `${count()}. ${q.cam}, ${clock(Math.round(q.t))}. Click everyone without a box who is big enough for you to see what they wear, and every vehicle without one. Click a dot again to remove it.`}), modes, still, buttons(next));
+  draw();
+}
+function show() {
+  if (at >= qs.length) return done();
+  const q = qs[at]; scrollTo(0, 0);
+  if (q.type) return q.type === 'one' ? one(q) : missed(q);
+  const what = q.kind === 'vehicle' ? 'vehicle' : 'person';
+  picked = new Set(ans[at] || []);
+  const next = el('button', {className: 'main', onclick: () => save([...picked])});
+  const label = () => next.textContent = picked.size ? `Next (${picked.size} chosen)` : 'None of them';
+  m.replaceChildren(el('h1', {textContent: `Find this ${what}`}), el('p', {textContent: `${count()}. ` + (what === 'vehicle' ? 'Look at colour, shape, wheels, stickers and damage. Two of the same model are not the same vehicle.' : 'Look at clothes, build, hair and what they carry.')}),
+    el('div', {className: 'who'}, pics(q.mark, 4), el('small', {textContent: when(q.mark)})),
+    el('p', {textContent: `Click every picture row below that shows the same ${what}. There can be several, or none.`, style: 'margin-top:14px'}),
+    el('div', {id: 'opts'}, ...q.options.map((o, i) => { const b = el('button', {className: 'opt', type: 'button', onclick: () => { picked.has(i) ? picked.delete(i) : picked.add(i); b.setAttribute('aria-pressed', picked.has(i)); label(); }}, pics(o, 3), el('small', {textContent: when(o)})); b.setAttribute('aria-pressed', picked.has(i)); return b; })),
+    buttons(next));
+  label();
+}
+async function done() {
+  const r = await (await fetch('/result')).json();
+  m.replaceChildren(el('h1', {textContent: r.all[0] ? 'How it does on your cameras' : 'No answers yet'}), el('ul', {}, ...(r.all[0] ? r.verdict.map(v => el('li', {textContent: v})) : [])), el('pre', {textContent: r.text}),
+    el('nav', {}, el('button', {className: 'main', textContent: at < qs.length ? 'Go on' : 'Start from the first one', onclick: () => { if (at >= qs.length) at = 0; show(); }})));
+}
+fetch('/questions').then(r => r.json()).then(d => { qs = d.questions; ans = d.answers; at = qs.findIndex((_, i) => !(i in ans)); if (at < 0) at = qs.length; show(); });
+</script></html>
