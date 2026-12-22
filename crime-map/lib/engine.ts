@@ -10,10 +10,12 @@ export type Case = {
   maybe: Sighting[];
 };
 export type EngineAlert = { id: number; rule: string; cam: string; track: number; t: number; reason: string };
-export type EngineCamera = { id: string; lat: number; lon: number; offline: boolean; failing: boolean; fps: number | null };
+/** people, vehicles: how many it sees right now. */
+export type EngineCamera = { id: string; lat: number; lon: number; offline: boolean; failing: boolean; fps: number | null; people?: number; vehicles?: number };
 export type EngineState = {
   t: number; session: string;
-  film?: { playing: boolean; done: boolean; length: number };
+  /** null until clips are uploaded. names: what the uploader called each camera. offences: case -> what the operator says they did. */
+  film: { playing: boolean; done: boolean; length: number; names: Record<string, string>; offences: Record<string, string> } | null;
   cameras: EngineCamera[]; cases: Case[]; alerts: EngineAlert[];
   faults: { part: string; error: string; count: number }[];
 };
@@ -21,11 +23,36 @@ export type EngineState = {
 const ID = "[\\w-]+";
 const ALLOWED: Record<string, RegExp> = {
   GET: new RegExp(`^(state|next|view/${ID}|crop/${ID}/\\d+)$`),
-  POST: new RegExp(`^(mark/${ID}|cases/\\d+/(judge|close)|alerts/\\d+|errors/acknowledge|film/(play|pause|restart)|next/learn|witness)$`),
+  POST: new RegExp(`^(mark/${ID}|cases/\\d+/(judge|close|offence)|alerts/\\d+|errors/acknowledge|film/(play|pause|restart|use)|next/learn|witness|clips/[1-4])$`),
 };
 
 /** Only what the demo page needs is passed on. */
 export const allowed = (method: string, path: string[]) => Boolean(ALLOWED[method]?.test(path.join("/")));
+
+/** A whole video file goes to this address as the request body, not to the engine's 10 000 character limit. */
+export const isUpload = (path: string[]) => /^clips\/[1-4]$/.test(path.join("/"));
+
+/** Video files the engine takes, and how many cameras at most. */
+export const CLIP_KINDS = ["mp4", "mov", "m4v", "avi", "mkv", "webm"];
+export const MAX_CLIPS = 4;
+export const kindOf = (fileName: string) => fileName.split(".").pop()?.toLowerCase() ?? "";
+
+/** Quick choices for what somebody did, for a staged demo. Anything else can be typed. */
+export const OFFENCES = ["Phone snatching", "Chain snatching", "Bag theft", "Pickpocketing", "Assault", "Vandalism"];
+
+/** Seconds between one clip and the next, when they were filmed one after another: just enough to see the change. */
+export const CLIP_GAP_S = 3;
+
+/**
+ * When each clip starts, for clips filmed one after another with one phone: each begins once the one before it has
+ * ended. Left all at 0, the tracker would see somebody turn up at the next camera before they had left the first, and
+ * never link the two. How long the walk really took does not matter: the engine does not expect any particular time.
+ */
+export const backToBack = (seconds: number[], gap = CLIP_GAP_S) =>
+  seconds.map((_, i) => seconds.slice(0, i).reduce((sum, s) => sum + s + gap, 0));
+
+/** "2:05", or "" when not known yet. */
+export const clipLength = (seconds: number | null) => (seconds === null || !Number.isFinite(seconds) ? "" : `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, "0")}`);
 
 /**
  * The engine has no login, so it must only answer to someone at this computer, on this site's own page.
@@ -49,6 +76,8 @@ export type Prediction = {
   measured: number | null; believed: boolean; speed: number; heading: number | null;
   /** Confirmed trips from this camera that were counted. Those in another direction count for less. */
   learned: number;
+  /** Watch this many, from the top: they held the right camera about 9 times in 10 when tested. */
+  watch: number;
 };
 /** left: compass degrees somebody saw them leave in. */
 export type Seen = { cam: string; at: number; left?: number | null };

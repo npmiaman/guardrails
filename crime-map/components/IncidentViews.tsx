@@ -5,8 +5,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { GROUPS, GROUP_COLOR } from "@/lib/config";
 import { longDate, shortDate, toDay } from "@/lib/dates";
 import { formatDistance, nearestStations, type LngLat, type Station } from "@/lib/geo";
+import { STAGES, STAGE_TEXT, stageOf, type Stage } from "@/lib/stages";
 import type { Incident, Place } from "@/lib/types";
 import { Badge } from "./ui/badge";
+import { Segmented } from "./Segmented";
 import { Button } from "./ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 
@@ -89,6 +91,34 @@ export function NearestStations({ at, stations, onReport }: { at: LngLat; statio
 export const Detected = ({ value, plain }: { value: boolean | null; plain?: boolean }) =>
   value === null ? null : plain ? <span className={value ? "status" : "status open"}>{value ? "Detected" : "Undetected"}</span> : <Badge variant="secondary" className={value ? undefined : "bg-foreground text-background"}>{value ? "Detected" : "Undetected"}</Badge>;
 
+/** Where a case stands, for a list: its stage when known, else whether it is detected. Undetected ones stand out. */
+export function StatusText({ incident: i }: { incident: Incident }) {
+  const text = stageOf(i) ?? (i.detected === null ? null : i.detected ? "Detected" : "Undetected");
+  return text && <span className={i.detected === false ? "status open" : "status"}>{text}</span>;
+}
+
+/** Every step the case went through, oldest first, with the one it is at marked. */
+export function CaseSteps({ incident: i }: { incident: Incident }) {
+  if (!i.steps?.length) return null;
+  return (
+    <section>
+      <div className="section-head"><h3>Investigation</h3>{i.station && <span className="muted">{i.station} police station</span>}</div>
+      <ol className="case-steps">
+        {i.steps.map((step, k) => {
+          const now = k === i.steps!.length - 1;
+          return (
+            <li key={step.stage} className={now ? "now" : undefined} aria-current={now ? "step" : undefined}>
+              <span className="num muted">{shortDate(toDay(step.date))}</span>
+              <i aria-hidden />
+              <div>{step.stage}{now && <b className="sr-only"> (where it stands now)</b>}<small>{STAGE_TEXT[step.stage]}</small></div>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
 export function IncidentFacts({ incident: i }: { incident: Incident }) {
   return (
     <section>
@@ -120,7 +150,7 @@ export function IncidentRows({ incidents, first = 30, title, onOpen }: { inciden
             <button type="button" onClick={() => onOpen(i)}>
               <i className="dot" style={{ background: GROUP_COLOR[i.group] }} />
               <span>{i.offence}<small>{shortWhen(i)}{i.street && `, ${i.street}`}</small></span>
-              <Detected value={i.detected} plain />
+              <StatusText incident={i} />
             </button>
           </li>
         ))}
@@ -130,10 +160,43 @@ export function IncidentRows({ incidents, first = 30, title, onOpen }: { inciden
   );
 }
 
+/** Every incident a station has on its books for the period, and where each one stands. Give it a key that changes with the station. */
+export function StationCases({ incidents, period, onOpen }: { incidents: Incident[]; period: string; onOpen: (i: Incident) => void }) {
+  const [only, setOnly] = useState<"all" | "open" | "done" | Stage>("all");
+  const open = incidents.filter((i) => i.detected === false).length;
+  const done = incidents.filter((i) => i.detected === true).length;
+  const stages = STAGES.map((stage) => ({ stage, count: incidents.filter((i) => stageOf(i) === stage).length })).filter((s) => s.count);
+  const listed = incidents.filter((i) => only === "all" || (only === "open" ? i.detected === false : only === "done" ? i.detected === true : stageOf(i) === only));
+  return (
+    <section>
+      <div className="section-head"><h3>Assigned incidents, {period}</h3><span className="muted num">{n(incidents.length)}</span></div>
+      {incidents.length ? <>
+        <Segmented
+          label="Which incidents to list"
+          className="mb-2 w-full"
+          value={only === "all" || only === "open" || only === "done" ? only : ""}
+          onChange={(v) => setOnly(v as typeof only)}
+          options={[{ value: "all", label: "All" }, { value: "open", label: `Undetected ${n(open)}` }, { value: "done", label: `Detected ${n(done)}` }]}
+        />
+        {stages.length > 0 && (
+          <div className="stage-counts" role="group" aria-label="Stage">
+            {stages.map(({ stage, count }) => (
+              <button key={stage} type="button" aria-pressed={only === stage} onClick={() => setOnly(only === stage ? "all" : stage)}>
+                <span>{stage}</span><span className="num">{n(count)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {listed.length ? <IncidentRows key={only} incidents={listed} first={15} onOpen={onOpen} /> : <p className="muted">None.</p>}
+      </> : <p className="muted">No incidents assigned to this station in this period.</p>}
+    </section>
+  );
+}
+
 const PAGE = 50;
 
 /** Text version of the map. Give it a key that changes with the filters, so it returns to page one. */
-export function IncidentTable({ incidents, openId, onOpen }: { incidents: Incident[]; openId: string | null; onOpen: (i: Incident) => void }) {
+export function IncidentTable({ incidents, openId, onOpen, onStation }: { incidents: Incident[]; openId: string | null; onOpen: (i: Incident) => void; onStation?: { known: ReadonlySet<string>; open: (name: string) => void } }) {
   const [page, setPage] = useState(0);
   const pages = Math.ceil(incidents.length / PAGE);
   const start = page * PAGE;
@@ -154,8 +217,12 @@ export function IncidentTable({ incidents, openId, onOpen }: { incidents: Incide
                   <button type="button" onClick={(e) => { e.stopPropagation(); onOpen(i); }}>{i.offence}</button>
                 </TableCell>
                 <TableCell className="min-w-56 whitespace-normal">{i.street || i.address || <span className="muted">No named street</span>}</TableCell>
-                <TableCell className="nowrap">{i.station}</TableCell>
-                <TableCell><Detected value={i.detected} plain /></TableCell>
+                <TableCell className="nowrap">
+                  {onStation?.known.has(i.station)
+                    ? <button type="button" className="station-link" title={`Every incident assigned to ${i.station}`} onClick={(e) => { e.stopPropagation(); onStation.open(i.station); }}>{i.station}</button>
+                    : i.station}
+                </TableCell>
+                <TableCell className="nowrap"><StatusText incident={i} /></TableCell>
                 <TableCell className="nowrap num">{i.caseNumber}</TableCell>
               </TableRow>
             ))}

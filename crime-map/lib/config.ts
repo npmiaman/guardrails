@@ -17,8 +17,6 @@ export const CITY_BOUNDS: Box = [72.775, 18.89, 72.985, 19.272];
 export const MAP_STYLE =
   process.env.NEXT_PUBLIC_MAP_STYLE ?? "https://tiles.openfreemap.org/styles/positron";
 
-/** Drawn footage of simulated incidents and cameras. Off: only real images are shown, where a record has them. */
-export const DRAWN_IMAGES: boolean = true;
 
 export const RANGES = [7, 14, 30, 90] as const;
 export const RADII = [100, 250, 500, 1000] as const;

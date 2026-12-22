@@ -28,6 +28,7 @@ export function Predictor() {
   const [heard, setHeard] = useState("");
   const [saved, setSaved] = useState(0);          // sightings already remembered
   const [note, setNote] = useState("");
+  const [all, setAll] = useState(false);
 
   useEffect(() => {
     fetch("/geo/cameras.json").then((r) => r.json()).then((all: Camera[]) => setCameras(all.filter(inPlace))).catch(() => setProblem("The cameras could not be loaded."));
@@ -138,10 +139,10 @@ export function Predictor() {
           </section>
           {problem ? <section role="alert"><p>{problem}</p></section> : result && (
             <section aria-live="polite">
-              <h2>If they show up again, look here first</h2>
+              <h2>{`Watch the first ${Math.min(result.watch, result.cameras.length)} ${result.watch === 1 ? "camera" : "cameras"}`}</h2>
               <p className="muted">{result.learned > 0 ? "From the map and from confirmed trips from this camera." : "From the map only. Confirmed trips from this camera make this better."}</p>
               <ol className="next-list">
-                {result.cameras.slice(0, 5).map((c, i) => (
+                {result.cameras.slice(0, all ? result.cameras.length : 5).map((c, i) => (
                   <li key={c.id}>
                     <b className="next-number">{i + 1}</b>
                     <span><strong>{c.id === last.cam ? `${c.id}, if they turn round` : c.id}</strong><small>{lookFor(c, minutes * 60)}{c.id === last.cam ? "" : `, ${c.metres} m away`}</small></span>
@@ -149,10 +150,11 @@ export function Predictor() {
                   </li>
                 ))}
               </ol>
+              {result.cameras.length > 5 && <Button variant="outline" size="sm" className="mt-2" onClick={() => setAll(!all)}>{all ? "Show the first 5" : `Show all ${result.cameras.length}`}</Button>}
               <p className="muted mt-2">They may also have stopped, gone indoors or slipped past. The longer it takes, the likelier that is. Red on the map: where they may be now.</p>
             </section>
           )}
-          <section><p className="muted">A guess about where to look, from streets, speed and time. It proves nothing about anybody. Tested on real journeys in Beijing: the right camera was among the first three in 72% of cases on foot, 52% by bicycle and 44% by car, when the direction was known. With earlier trips of others to learn from it was 71%, 58% and 73%.</p></section>
+          <section><p className="muted">A guess about where to look, from streets, speed and time. It proves nothing about anybody. Tested on real journeys in Beijing with earlier trips to learn from: the right camera was on the watch list in 93% of cases on foot, 88% by bicycle and 94% by car. In places with few cameras it was less, for bicycles much less.</p></section>
         </>}
       </aside>
     </div></Shell>

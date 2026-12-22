@@ -3,29 +3,29 @@
 import { Pause, Play, VideoOff } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Camera } from "@/lib/cameras";
-import { cameraShot } from "@/lib/footage";
 import { Film } from "./Film";
+import { useFootage } from "./RealFilm";
+import { planFor, type Want } from "@/lib/real-footage";
 import { Button } from "./ui/button";
 import { Slider } from "./ui/slider";
 
 /** Seconds that can be gone back. */
 const KEPT = 15 * 60;
-const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const seconds = () => Date.now() / 1000;
 const ago = (s: number) => (s < 60 ? `${Math.round(s)} s ago` : `${Math.floor(s / 60)} min${Math.round(s % 60) ? ` ${Math.floor(s % 60)} s` : ""} ago`);
 
 /** What a camera shows now, or showed up to a quarter of an hour ago. Give it the camera's id as key. */
-export function CameraView({ camera, street }: { camera: Camera; street: string }) {
+export function CameraView({ camera }: { camera: Camera }) {
   const [now, setNow] = useState(seconds);
   /** How far behind it is running, in seconds. */
   const [behind, setBehind] = useState(0);
   /** The moment it is stopped at. */
   const [held, setHeld] = useState<number | null>(null);
-  const [opened] = useState(() => new Date());
   useEffect(() => { const t = setInterval(() => setNow(seconds()), 500); return () => clearInterval(t); }, []);
-  const request = useMemo(() => cameraShot(camera, street, opened), [camera, street, opened]);
+  const want = useMemo((): Want => ({ key: `camera:${camera.id}`, offence: null, part: { camera: camera.id } }), [camera.id]);
   const secondNow = useMemo(() => () => held ?? seconds() - behind, [held, behind]);
-  const clockNow = useMemo(() => () => clock.format((held ?? seconds() - behind) * 1000), [held, behind]);
+  const footage = useFootage();
+  const real = Boolean(footage && planFor(want, footage));
 
   if (camera.online === false || camera.indoor) {
     return (
@@ -40,7 +40,7 @@ export function CameraView({ camera, street }: { camera: Camera; street: string 
   const toggle = () => { if (held === null) setHeld(seconds() - behind); else { setBehind(back); setHeld(null); } };
   return (
     <div className="mt-4">
-      <Film request={request} label={`Simulated view of camera ${camera.id}, ${live ? "now" : ago(back)}`} paused={held !== null} moment={held ?? undefined} secondNow={secondNow} clockNow={clockNow} className="rounded-xl" />
+      <Film want={want} label={`Camera ${camera.id}, ${live ? "now" : ago(back)}`} paused={held !== null} moment={held ?? undefined} secondNow={secondNow} className="rounded-xl" />
       <div className="mt-3 flex items-center gap-3">
         <Slider aria-label="Time, up to 15 minutes back" min={-KEPT} max={0} step={1} value={[-back]} onValueChange={([v]) => go(-v)} />
         <output className="num flex-none text-sm font-medium">{live ? "Now" : ago(back)}</output>
@@ -51,7 +51,7 @@ export function CameraView({ camera, street }: { camera: Camera; street: string 
         <Button variant="outline" size="sm" className="rounded-full" disabled={back >= KEPT} onClick={() => go(back + 60)}>−1 min</Button>
         <Button variant={live ? "secondary" : "outline"} size="sm" className="ml-auto rounded-full" aria-pressed={live} onClick={() => { setHeld(null); setBehind(0); }}><b className="live-dot" /> Live</Button>
       </div>
-      <p className="muted mt-2">Simulated footage. No real camera is connected.</p>
+      <p className="muted mt-2">{real ? "No real camera is connected. This is real street footage from elsewhere, with people and vehicles blurred." : "No real camera is connected, and no footage has been made for this view."}</p>
     </div>
   );
 }

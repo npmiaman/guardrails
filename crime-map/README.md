@@ -25,24 +25,32 @@ npm run demo       # start the engine for the camera demo
 - **Question box:** at the bottom of the Crime map. Ask anything. There are two ways it answers:
   - Simple questions, such as "Where did robberies happen at night in the last 30 days?", set the filters, and the answer above the map is
     counted from the records. That is done by fixed word rules in the browser (`lib/ask.ts`, `lib/answer.ts`). The same goes for streets,
-    neighbourhoods, landmarks, police stations, case numbers and camera ids.
+    neighbourhoods, landmarks, police stations, case numbers and camera ids. Stages are read too: "robberies under investigation",
+    "thefts where the FIR is not registered", "cases in court", and "what stage are thefts at?" splits the count by stage. Plain "FIRs
+    registered" still means every case, and "arrested" means detected, since every detected case had an arrest.
   - Everything else goes to Claude, and the answer appears above the box. It is saved with your chats. See [Chat](#chat).
-- **Filters:** period, crime type, time, day, status, neighbourhood and police station each have a menu above the map. "All filters" holds
-  those together with offence, street and map area. The map and the figures below it follow them.
+    That includes questions the word rules would count wrongly, such as single dates ("yesterday"), "not" or "except",
+    "safest" or "fewest", and two crimes or two places at once. With an imported file nothing goes to Claude, so those are
+    refused with the reason.
+- **Filters:** period, crime type, time, day, status, stage, neighbourhood and police station each have a menu above the map. "All filters"
+  holds those together with offence, street and map area. The map and the figures below it follow them. Stage only shows for data that
+  records stages, and a status that contradicts the chosen stage clears it.
 - **Zoom:** pinch on the map, or use + and -. Two-finger scrolling moves the page until you click the map, and then zooms it.
 - **Map tools:** icons on the map drop a pin, open the layers menu and make the map larger. The key to the marks is in the layers menu.
 - **Incidents:** a red X marks each crime. Red dots are the latest suspects still at large, four at most, with a line from the X. Point at a crime to see what it is.
 - **Replay:** open an incident and it plays from the start: the footage of each step at the side, and the suspect's way on the map. Drag the
   slider or click a step to see one again.
-- **Footage:** each step of a simulated incident has a short simulated film, see [Footage](#footage). A record with a real image shows that.
+- **Footage:** each step of a case plays real CCTV of the same kind of crime, from a research dataset, see [Footage](#footage). A record
+  with its own image shows that.
 - **Map views:** each incident, where they gather, the count on each 200 m of street, or the same incidents as a table.
 - **Cameras:** click one, or type its id in the question box, to see its view now or up to 15 minutes back, and the suspects seen on it.
-  The view is simulated: no real camera is connected.
+  No real camera is connected: the view is real street footage from elsewhere, blurred.
 - **Pin:** counts incidents around a point and lists the nearest police stations.
 
 ## Chat
 
 The answers come from Claude, through the `claude` program on this computer. It must be installed and logged in, and it uses your Claude plan.
+If it is installed somewhere unusual, set `CLAUDE_PATH` to the program.
 
 - **What is sent to Anthropic:** the chat, the question box's questions that the word rules cannot answer, the incident records, counts of them and timelines. Because of that, chat refuses to work once
   `loadDataset` returns real records (`simulated: false`). Imported CSV files are never sent, so chat does not know about them, and the question box then answers simple questions only.
@@ -56,28 +64,32 @@ The answers come from Claude, through the `claude` program on this computer. It 
 
 ## Camera demo
 
-Press **Camera demo** in the side panel. It plays real film from four cameras through
-[Guardrails](https://github.com/npmiaman/guardrails), which finds people and vehicles and follows them from one camera to
-another while you watch. Run `npm run demo` in a second terminal first, and wait for "Ready".
+Press **Camera demo** in the side panel, then drop 1 to 4 video clips on it, straight from a phone. Each clip is one
+camera. [Guardrails](https://github.com/npmiaman/guardrails) finds the people and vehicles in them and follows somebody
+from one camera to the next while you watch. Run `npm run demo` in a second terminal first, and wait for "Ready".
 
-1. Before you press Play, click someone inside a green box. The person with the backpack on the path at the left of the Road camera works well.
-2. Press Play. After about half a minute the Bus stop camera sees them, and you are asked whether it is the same person.
-3. Answer Yes, No or Wrong. The red dot on the small map shows where they were last seen.
+1. Drop the clips, or press **Choose files**. Put them in the order people walk past; the arrows change it. Name each camera.
+2. **Filmed: one after another** is for one phone carried from spot to spot: each clip plays after the one before it.
+   **At the same time** is for several phones recording at once: give each clip the second it starts at.
+3. Press **Start**, click somebody inside a green box, then press **Play**. When another camera sees them, it follows them,
+   or asks whether it is the same person.
 
-**This is not Vidyavihar, and no crime is shown.** The film is from the USA, 2018. The people in it are real, so do not
-present them as suspects or put them into the simulated incidents.
-
-- **It makes mistakes.** People are matched by their clothes. On this film it once switched by itself between two road
-  workers in the same vest and helmet. Nobody has labelled who is who, so there is no score.
+- **No walking time to enter.** Where the clips were filmed is not known, so the engine does not expect any particular
+  time between cameras (Guardrails' rule for cameras without a map distance). The match rests on how the person looks.
+  Cameras that see the same spot at the same moment are not linked: somebody is followed when they leave one and later
+  turn up at another.
+- **Clips:** mp4, mov, m4v, avi, mkv or webm, up to 4 GB each. With ffmpeg installed they are turned upright and shrunk
+  to at most 1920 pixels and 30 pictures a second, so 4K phone video plays at normal speed. They are kept in the
+  temporary folder `guardrails-demo-clips` until the next clips or the next start.
+- **It makes mistakes.** People are matched by their clothes, never by their face. Two people dressed alike can be
+  mixed up, so check each match. Film only people who agreed to it, and do not present them as suspects.
 - **Models:** YOLO11s finds people and vehicles, OSNet-AIN and a SigLIP2 vehicle model compare them. All three are published models.
   The tracking and the matching between cameras are Guardrails' own. Our own trained person model, 95.7% on the Market-1501
   benchmark, is not used: it has not been tested on video.
 - **This computer only.** The engine has no login. The dashboard passes on only what this page and Next camera need (`lib/engine.ts`), and
   only for this computer. `npm run dev` itself can be reached from your network, so stop the engine after a demo.
-- **Needs** the Guardrails folder, its Python and the film, on a computer with an NVIDIA card. `scripts/demo.mjs` has the
-  paths. Set `GUARDRAILS_DIR`, `GUARDRAILS_PYTHON` or `GUARDRAILS_CAMERAS` to change them.
-- **Film:** Multiview Extended Video with Activities (MEVA), Kitware Inc. and IARPA,
-  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), cut and re-encoded. It is not stored in this project.
+- **Needs** the Guardrails folder and its Python, on a computer with an NVIDIA card. `scripts/demo.mjs` has the
+  paths. Set `GUARDRAILS_DIR` or `GUARDRAILS_PYTHON` to change them.
 
 ## Next camera
 
@@ -87,8 +99,9 @@ Says which cameras to watch after somebody was lost, and when. It also needs `np
   `demo/trips.json`. No names, dates or pictures. Press it for real trips only. Delete the file and restart the engine to forget them.
 - **Witness words:** "Fill in with Claude" sends the typed sentence to Anthropic through the `claude` program on this computer, which
   must be logged in. Nothing else is sent. Check what it filled in. It uses your Claude plan.
-- **How good:** on real journeys in Beijing the right camera was in the first three for 71% on foot, 58% by bicycle and 73% by car,
-  once there were earlier trips to learn from. A new place starts lower: 72%, 52% and 44%.
+- **How good:** on real journeys in Beijing, with earlier trips to learn from, the watch list held the right camera in 93% of cases
+  on foot (usually 5 cameras long), 88% by bicycle (16) and 94% by car (11). On the first day, without trips, the lists are longer.
+  With few cameras in an area it is less sure: 86% on foot, 58% by bicycle, 94% by car.
 
 ## Using real records
 
@@ -124,15 +137,39 @@ neighbourhood, colours and base map address. `lib/basemap.ts` turns the base map
 
 ## Footage
 
-**None of it is real.** It is drawn, and each film is stamped "SIMULATED VIDEO". `lib/still.ts` draws it in the browser from the roads and
-building outlines on the map at that spot, the time of day, and the step. The people are plain figures. Shop fronts, walls, trees, vehicles
-and passers-by are invented, and so are most building heights. Outside Vidyavihar no roads are on file, so a camera there shows a plain street.
+**All of it is real video, and none of it is of the case or the place it is shown for.** Nothing is drawn or animated. The incidents
+themselves are still made up (see [Using real records](#using-real-records)), because no public source gives Mumbai's crimes one by one.
 
-What a camera shows depends only on the time, so going back shows the same thing again. Nothing is recorded.
+- **Cases** play real CCTV from the UCF-Crime research dataset, picked by the kind of crime: a theft plays a real theft or shoplifting,
+  a house-breaking a real burglary, a robbery or snatching a real robbery, rioting real vandalism or a fight. The steps at the scene show
+  the crime where the dataset marks it, later steps what the same camera recorded next, and "Suspect detained" a real arrest. Heads are
+  blurred. Killings, shootings, explosions and abuse are left out, so murder and extortion cases have no footage.
+- **Camera views** loop real street footage from the MEVA research dataset (a car park, a bus station and a hospital entrance in the
+  United States), with every person and vehicle blurred.
+- **Each video says on it** where it comes from and that it is not this incident or place. Where nothing fits, the page says "No footage".
 
-Set `DRAWN_IMAGES` in `lib/config.ts` to `false` to turn off the films of incidents. Real video needs a stream address for each camera and a
-player in place of `Film` in `components/CameraView.tsx`. With real records (`simulated: false`) no simulated camera view is shown.
-`public/geo/buildings.json` holds the outlines.
+The videos are not stored in this project. Make them once with Guardrails' Python (its `.venv` has OpenCV and Ultralytics), after its
+`eval/get_meva.py` has fetched MEVA and with its UCF-Crime lists in `data/crime/ucf_meta`:
+
+```
+<guardrails>/.venv/Scripts/python scripts/make_footage.py <guardrails>/data/meva
+<guardrails>/.venv/Scripts/python scripts/make_crime_footage.py <guardrails>
+```
+
+The first blurs the four MEVA clips, using the MEVA annotations and the Guardrails detector (`weights/yolo11s.pt`). The second downloads
+29 of UCF-Crime's test videos (about 480 MB, into `.footage-src/`), cuts each to the crime and up to 25 seconds after it, and blurs heads.
+Both write to `public/footage/`, which git ignores. Without it every step says "No footage".
+
+Credits: MEVA, Kitware Inc. and IARPA, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). UCF-Crime, W. Sultani, C. Chen and
+M. Shah, "Real-world Anomaly Detection in Surveillance Videos", CVPR 2018, for research use.
+
+The six newest sample incidents are daytime thefts and house-breakings, so the first screen opens on cases with footage. Each took the
+offence, time and outcome of an older one of that kind, so every count stays the same.
+
+Each sample case also has invented investigation stages (`lib/stages.ts`): FIR not registered, FIR registered, under investigation,
+suspect identified, accused arrested, charge-sheet filed, trial in court, or closed as undetected. They follow the outcome: a detected
+case had its suspect identified and arrested the same day, as its replay shows; only an undetected one can still wait for its FIR.
+Click a station to see its incidents counted by stage. Imported CSVs have no stages, so they show detected or undetected only.
 
 ## Sending a report
 
@@ -166,6 +203,6 @@ incidents so that a false report cannot reach a real station.
 - Interface: [shadcn/ui](https://ui.shadcn.com), [Recharts](https://recharts.org) and [Lucide](https://lucide.dev).
   shadcn studio's timeline component 05, from [21st.dev](https://21st.dev), is still in the project
   (`components/ui/shadcn-studio-timeline-component-05.tsx`) but is no longer used.
-- Images: [three.js](https://threejs.org).
+- Video: MEVA, Kitware Inc. and IARPA, CC BY 4.0. UCF-Crime, Sultani, Chen and Shah, CVPR 2018, for research use. See [Footage](#footage).
 
 This project is not affiliated with Mumbai Police or the Brihanmumbai Municipal Corporation.

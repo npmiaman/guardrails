@@ -5,6 +5,7 @@ import { useId, type CSSProperties, type ReactNode } from "react";
 import { hourText, weekdaysText } from "@/lib/answer";
 import { GROUPS, RANGES } from "@/lib/config";
 import { START, TIMES, WEEKEND, WORKDAYS, type Field, type FilterState } from "@/lib/filters";
+import { solved, type Stage } from "@/lib/stages";
 import type { Ranked } from "@/lib/stats";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -16,6 +17,8 @@ type Props = {
   filters: FilterState;
   /** What each list can offer, with counts that ignore the list's own filter. */
   ranked: Record<Field, Ranked[]> | null;
+  /** Stages cases stand at, in order, with counts that ignore the stage filter. Empty when the data has none. */
+  stages: Ranked[] | null;
   groupCounts: number[] | null;
   /** How many incidents pass every filter. */
   counted: number;
@@ -39,6 +42,8 @@ type Choice = { name: string; value: string; options: Option[]; pick: (value: st
 const spanText = ([from, to]: [number, number]) => `${hourText(from)} to ${hourText(to)}`;
 const capital = (s: string) => s[0].toUpperCase() + s.slice(1);
 const numbers = (value: string) => value.split(",").map(Number);
+/** Whether a status and a stage can never both hold, such as detected and under investigation. */
+const clashes = (detected: string, stage: string) => Boolean(detected && stage) && solved(stage as Stage) !== (detected === "yes");
 const labelOf = ({ value, options }: Choice) => (value ? options.find((o) => o.value === value)?.label ?? value : "");
 
 /** A filter in front: its name while it is off, its value once it is on. */
@@ -86,7 +91,7 @@ function Line({ choice: { name, value, options, pick } }: { choice: Choice }) {
 }
 
 /** The filters used most, each with its own menu, and one menu with all of them. */
-export function FilterBar({ filters: f, ranked, groupCounts, counted, imported, through, onlyInView, pinned, onChange, onPlace, onOnlyInView, onUnpin, onClear }: Props) {
+export function FilterBar({ filters: f, ranked, stages, groupCounts, counted, imported, through, onlyInView, pinned, onChange, onPlace, onOnlyInView, onUnpin, onClear }: Props) {
   /** Adds what is chosen now, when a question or an earlier filter chose something the list does not have. */
   const withOwn = (options: Option[], value: string, label = value) => (value && !options.some((o) => o.value === value) ? [...options, { value, label }] : options);
   const list = (field: Field) => withOwn((ranked?.[field] ?? []).map((r) => ({ value: r.name, label: r.name, note: r.count.toLocaleString("en") })), f[field]);
@@ -106,14 +111,20 @@ export function FilterBar({ filters: f, ranked, groupCounts, counted, imported, 
     name: "Day of week", value: String(f.weekdays), pick: (v) => onChange({ weekdays: v ? numbers(v) : [] }),
     options: withOwn([{ value: String(WORKDAYS), label: "Weekdays" }, { value: String(WEEKEND), label: "Weekends" }, ...[...WORKDAYS, ...WEEKEND].map((d) => days([d]))], String(f.weekdays), f.weekdays.length ? days(f.weekdays).label : ""),
   };
-  const status: Choice = { name: "Status", value: f.detected, options: [{ value: "yes", label: "Detected" }, { value: "no", label: "Undetected" }], pick: (v) => onChange({ detected: v as FilterState["detected"] }) };
+  const status: Choice = { name: "Status", value: f.detected, options: [{ value: "yes", label: "Detected" }, { value: "no", label: "Undetected" }], pick: (v) => onChange({ detected: v as FilterState["detected"], ...(clashes(v, f.stage) ? { stage: "" } : {}) }) };
+  const stage: Choice = {
+    name: "Stage", value: f.stage, pick: (v) => onChange({ stage: v as FilterState["stage"], ...(clashes(f.detected, v) ? { detected: "" } : {}) }),
+    options: withOwn((stages ?? []).map((r) => ({ value: r.name, label: r.name, note: r.count.toLocaleString("en") })), f.stage),
+  };
   const area: Choice = { name: "Neighbourhood", value: f.area, options: list("area"), pick: (v) => onPlace("area", v) };
   const street: Choice = { name: "Street", value: f.street, options: list("street"), pick: (v) => onPlace("street", v) };
   const station: Choice = { name: "Police station", value: f.station, options: list("station"), pick: (v) => onChange({ station: v }) };
 
   const someCrimes = Boolean(f.offence) || f.groups.length !== GROUPS.length;
   const crimeText = f.offence || (someCrimes ? GROUPS.filter((g) => f.groups.includes(g.id)).map((g) => g.label).join(", ") || "No crimes" : "");
-  const inFront = [time, weekday, status, area, station];
+  // Stage only shows for data that records stages, or while it is set.
+  const staged = Boolean(f.stage || stages?.length);
+  const inFront = [time, weekday, status, ...(staged ? [stage] : []), area, station];
   /** On, but without a pill of their own in front. */
   const others = [
     pinned && { label: pinned, off: onUnpin },
@@ -154,6 +165,7 @@ export function FilterBar({ filters: f, ranked, groupCounts, counted, imported, 
             <Buttons choice={weekday} />
             <Buttons choice={status} />
             <div className="grid gap-2">
+              {staged && <Line choice={stage} />}
               <Line choice={area} />
               <Line choice={street} />
               <Line choice={station} />

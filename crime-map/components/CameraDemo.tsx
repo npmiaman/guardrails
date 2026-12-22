@@ -1,49 +1,60 @@
 "use client";
 
-import { Check, Pause, Play, RotateCcw, X } from "lucide-react";
-import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
-import { filmClock, sureness, type Case, type EngineAlert, type EngineState, type Sighting } from "@/lib/engine";
+import { Check, Pause, Play, RotateCcw, Upload, X } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type MouseEvent } from "react";
+import { filmClock, OFFENCES, sureness, type Case, type EngineAlert, type EngineState, type Sighting } from "@/lib/engine";
 import { cn } from "@/lib/utils";
+import { ClipPicker } from "./OwnClips";
 import { MenuButton, Shell } from "./Shell";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { Spinner } from "./ui/spinner";
 
-const DemoMap = dynamic(() => import("./DemoMap"), { ssr: false });
-
 const API = "/api/guardrails";
-/** Plain names for the MEVA cameras. Others show their own id. */
-const NAMES: Record<string, string> = { G436: "Road", G341: "Bus stop", G424: "Car parks", G336: "Drive" };
-const nameOf = (cam: string) => NAMES[cam] ?? cam;
+/** What the uploader called each camera. */
+const Names = createContext<Record<string, string>>({});
+const useNameOf = () => { const names = useContext(Names); return (cam: string) => names[cam] ?? cam; };
 const post = (path: string) => fetch(`${API}/${path}`, { method: "POST" });
 const judge = (c: Case, s: Sighting, same: boolean) => `cases/${c.id}/judge?cam=${encodeURIComponent(s.cam)}&track=${s.track}&same=${same}`;
 
 type Act = (path: string) => Promise<Response | null>;
 
 /** One camera, a few pictures a second. A click follows whoever is there. */
-function Feed({ cam, session, moving, mark, onPick }: { cam: string; session: string; moving: boolean; mark: "here" | "expected" | null; onPick: (cam: string, x: number, y: number) => void }) {
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+function Feed({ cam, sees, session, moving, mark, onPick }: { cam: string; sees: string; session: string; moving: boolean; mark: "here" | "expected" | null; onPick: (cam: string, x: number, y: number) => void }) {
+  const nameOf = useNameOf();
   const [n, setN] = useState(0);
   const [ready, setReady] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const next = (wait: number) => { clearTimeout(timer.current); timer.current = setTimeout(() => setN((v) => v + 1), wait); };
   const click = (e: MouseEvent<HTMLImageElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    onPick(cam, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+    // The picture is fitted inside the frame, so a clip filmed upright has bars on both sides.
+    const img = e.currentTarget, r = img.getBoundingClientRect();
+    const scale = Math.min(r.width / (img.naturalWidth || r.width), r.height / (img.naturalHeight || r.height));
+    const w = (img.naturalWidth || r.width) * scale, h = (img.naturalHeight || r.height) * scale;
+    const x = (e.clientX - r.left - (r.width - w) / 2) / w, y = (e.clientY - r.top - (r.height - h) / 2) / h;
+    if (x >= 0 && x <= 1 && y >= 0 && y <= 1) onPick(cam, x, y);
   };
   return (
     <figure className={cn("demo-feed", mark)}>
       {/* eslint-disable-next-line @next/next/no-img-element -- a live picture, new several times a second */}
       <img src={`${API}/view/${cam}?${session}-${n}`} alt={`${nameOf(cam)} camera, with a box around each person and vehicle`} onClick={click}
         onLoad={() => { setReady(true); next(moving ? 150 : 600); }} onError={() => next(1000)} className={cn(!ready && "opacity-0")} />
-      <figcaption>{nameOf(cam)}{mark && <span>{mark === "here" ? "Seen here" : "Expected here"}</span>}</figcaption>
+      {/* a clip that starts later has no picture until then */}
+      {!ready && <span className="pointer-events-none absolute inset-x-0 top-0 grid aspect-video place-items-center text-sm text-white/70">No picture yet</span>}
+      <figcaption>
+        <span className="text-foreground!">{nameOf(cam)}<b className="ml-2 font-normal text-muted-foreground">{sees}</b></span>
+        {mark && <span>{mark === "here" ? "Offender seen here" : "Watching for them here"}</span>}
+      </figcaption>
     </figure>
   );
 }
 
 function Crop({ s, session, children }: { s: Sighting; session: string; children?: React.ReactNode }) {
+  const nameOf = useNameOf();
   return (
     <li className="w-22 flex-none">
       {/* eslint-disable-next-line @next/next/no-img-element -- a picture from the engine on this computer */}
@@ -55,7 +66,89 @@ function Crop({ s, session, children }: { s: Sighting; session: string; children
   );
 }
 
-function CaseCard({ c, session, act }: { c: Case; session: string; act: Act }) {
+/** The three steps of the demo, so that whoever watches knows what the system is doing and what to do next. */
+function Guide({ cases, playing, nameOf }: { cases: Case[]; playing: boolean; nameOf: (cam: string) => string }) {
+  const c = cases.find((x) => x.status === "tracking") ?? cases.at(-1);
+  const found = c && c.trail.length > 1 ? c.trail.at(-1)! : null;
+  const steps = [
+    { title: "Point out the suspect", text: "One click, in any camera, as a control room does after a victim's call. Then say what they did.", done: Boolean(c) },
+    {
+      title: "It searches every camera", done: Boolean(found),
+      text: found ? `Found on ${nameOf(found.cam)} at ${filmClock(found.first)}, ${Math.round(found.p * 100)}% sure. Nobody told it where to look.`
+        : playing && c ? "Comparing everyone on the other cameras with the suspect, picture by picture." : "Press Play. From here the models do the work.",
+    },
+    { title: "It keeps following", text: "Each time they appear on another camera it adds that to the story on the right.", done: Boolean(c && c.trail.length > 2) },
+  ];
+  const now = steps.findIndex((s) => !s.done);
+  return (
+    <ol className="demo-guide" aria-label="How the demo works">
+      {steps.map((s, i) => (
+        <li key={s.title} className={cn(s.done && "done", i === now && "now")}>
+          <i aria-hidden>{s.done ? <Check className="size-3.5" /> : i + 1}</i>
+          <span><b>{s.title}</b><small>{s.text}</small></span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** What the person did. Chosen once, changed with Change. */
+function Offence({ c, offence, onSet }: { c: Case; offence: string | undefined; onSet: (text: string) => Promise<void> }) {
+  const [editing, setEditing] = useState(!offence);
+  const [text, setText] = useState(offence ?? "");
+  const choose = async (value: string) => { await onSet(value); setEditing(false); };
+  if (!editing && offence) {
+    return <p className="mt-1 flex items-center gap-2"><span className="font-medium text-[var(--alert)]">{offence}</span><Button variant="ghost" size="xs" onClick={() => { setText(offence); setEditing(true); }}>Change</Button></p>;
+  }
+  return (
+    <div className="mt-2">
+      <p className="muted mb-1">What did this {c.kind} do?</p>
+      <div className="flex flex-wrap gap-1">
+        {OFFENCES.map((o) => <Button key={o} variant="outline" size="xs" onClick={() => choose(o)}>{o}</Button>)}
+      </div>
+      <form className="mt-2 flex gap-1" onSubmit={(e) => { e.preventDefault(); if (text.trim()) choose(text.trim()); }}>
+        <label className="sr-only" htmlFor={`offence-${c.id}`}>Something else</label>
+        <Input id={`offence-${c.id}`} className="h-7" maxLength={60} placeholder="Something else" value={text} onChange={(e) => setText(e.target.value)} />
+        <Button type="submit" size="xs" className="h-7" disabled={!text.trim()}>Set</Button>
+      </form>
+    </div>
+  );
+}
+
+/** The case as a story: what they did, where, and every camera that saw them since, oldest first. */
+function Story({ c, offence, confirmed }: { c: Case; offence: string | undefined; confirmed: string[] }) {
+  const nameOf = useNameOf();
+  const following = c.status === "tracking";
+  const last = c.trail.length - 1;
+  const next = following ? Object.keys(c.watch).filter((cam) => !c.trail.some((s) => s.cam === cam)) : [];
+  return (
+    <ol className="steps" aria-label="What happened">
+      {c.trail.map((s, i) => (
+        <li key={`${s.cam}-${s.track}`} className={i === last && !next.length ? "now" : "past"}>
+          <div className="step-row">
+            <time className="num">{filmClock(s.first)}</time>
+            <i>{i + 1}</i>
+            <span>{i === 0 ? (offence ?? "Marked by you") : `Seen on ${nameOf(s.cam)}`}
+              <small>{i === 0
+                ? `${offence ? "On" : "Seen on"} ${nameOf(s.cam)}, marked by you`
+                : confirmed.includes(`${s.cam}-${s.track}`) ? "Confirmed by you" : `${sureness(s.p)}, found by the models`}</small>
+            </span>
+          </div>
+        </li>
+      ))}
+      {next.length > 0 && (
+        <li className="now">
+          <div className="step-row">
+            <time>Next</time><i><b className="live-dot" /></i>
+            <span>Watching {next.map(nameOf).join(", ")}<small>Where they are expected to turn up</small></span>
+          </div>
+        </li>
+      )}
+    </ol>
+  );
+}
+
+function CaseCard({ c, session, act, offence, onOffence }: { c: Case; session: string; act: Act; offence: string | undefined; onOffence: (text: string) => Promise<void> }) {
   const following = c.status === "tracking";
   // The engine keeps its own estimate after a Yes, so remember here who said it.
   const [confirmed, setConfirmed] = useState<string[]>([]);
@@ -66,7 +159,9 @@ function CaseCard({ c, session, act }: { c: Case; session: string; act: Act }) {
         <h2>Case {c.id}, {c.kind}</h2>
         {following ? <Button variant="outline" size="sm" onClick={() => act(`cases/${c.id}/close`)}>Stop following</Button> : <span className="muted">Closed</span>}
       </div>
-      <ul className="flex gap-2 overflow-x-auto pb-1" aria-label="Where they were seen">
+      <Offence c={c} offence={offence} onSet={onOffence} />
+      <Story c={c} offence={offence} confirmed={confirmed} />
+      <ul className="mt-3 flex gap-2 overflow-x-auto pb-1" aria-label="Where they were seen">
         {c.trail.map((s, i) => (
           <Crop key={`${s.cam}-${s.track}`} s={s} session={session}>
             {i === 0 ? <span className="muted">Marked by you</span> : <>
@@ -114,6 +209,7 @@ export function CameraDemo() {
   const [down, setDown] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [choosing, setChoosing] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -151,9 +247,20 @@ export function CameraDemo() {
     if (answer?.ok && (await answer.json()).case === null) setNote("Nobody is being tracked at that spot. Click inside a green box.");
   }, [act]);
 
+  const setOffence = useCallback(async (id: number, text: string) => {
+    try {
+      const answer = await fetch(`${API}/cases/${id}/offence`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+      if (!answer.ok) setNote("That case is no longer there.");
+      await refresh();
+    } catch {
+      setDown(true);
+    }
+  }, [refresh]);
+
   const restart = async () => { setBusy(true); await act("film/restart"); await act("film/play"); setBusy(false); };
 
-  const film = state?.film;
+  const film = state?.film ?? null;
+  const names = film?.names ?? {};
   const open = state?.cases.filter((c) => c.status === "tracking") ?? [];
   const markOf = (cam: string) => {
     if (open.some((c) => c.trail.some((s, i) => s.cam === cam && (i === c.trail.length - 1 || state!.t - s.last < 1.5)))) return "here" as const;
@@ -161,11 +268,10 @@ export function CameraDemo() {
   };
 
   return (
-    <Shell page="demo"><div className="demo">
+    <Names.Provider value={names}><Shell page="demo"><div className="demo">
       <header className="topbar">
         <MenuButton />
         <h1>Camera demo</h1>
-        <div className="end"><Badge className="h-6 bg-secondary px-2.5 text-foreground">Real film, USA, 2018. Not Vidyavihar</Badge></div>
       </header>
 
       {down || !state ? (
@@ -177,43 +283,49 @@ export function CameraDemo() {
             </EmptyHeader>
           </Empty>
         </main>
+      ) : !film || choosing ? (
+        <main className="demo-pick">
+          <ClipPicker onCancel={film ? () => setChoosing(false) : undefined}
+            onDone={() => { setChoosing(false); setNote("Your clips are ready. Click someone, then press Play."); refresh(); }} />
+        </main>
       ) : (
         <>
           <main className="demo-stage">
             <div className="toolbar">
-              {film && (film.done
+              {film.done
                 ? <Button size="sm" disabled={busy} onClick={restart}><RotateCcw /> Play again</Button>
                 : <>
                   <Button size="sm" disabled={busy} onClick={() => act(film.playing ? "film/pause" : "film/play")}>{film.playing ? <><Pause /> Pause</> : <><Play /> Play</>}</Button>
                   <Button variant="outline" size="sm" disabled={busy} onClick={restart}><RotateCcw /> Start over</Button>
-                </>)}
-              {film && <span className="num muted">{filmClock(Math.min(state.t, film.length))} of {filmClock(film.length)}</span>}
-              <span className="ml-auto truncate" role="status">{note ?? (open.length ? `Following ${open.length}` : "Click a person or vehicle to follow it")}</span>
+                </>}
+              <span className="num muted">{filmClock(Math.min(state.t, film.length))} of {filmClock(film.length)}</span>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => setChoosing(true)}><Upload /> New clips</Button>
+              <span className="ml-auto truncate" role="status">{note}</span>
             </div>
+            <Guide cases={state.cases} playing={film.playing} nameOf={(cam) => names[cam] ?? cam} />
             <div className="demo-feeds">
-              {state.cameras.map((c) => <Feed key={c.id} cam={c.id} session={state.session} moving={Boolean(film?.playing)} mark={markOf(c.id)} onPick={pick} />)}
+              {state.cameras.map((c) => <Feed key={`${state.session}-${c.id}`} cam={c.id} sees={[count(c.people ?? 0, "person").replace("persons", "people"), count(c.vehicles ?? 0, "vehicle")].join(" · ")} session={state.session} moving={film.playing} mark={markOf(c.id)} onPick={pick} />)}
             </div>
           </main>
           <aside className="inspector" aria-label="Who is being followed">
-            <div className="isolate mx-6 h-60 overflow-hidden rounded-3xl border border-border"><DemoMap cameras={state.cameras} names={NAMES} cases={state.cases} t={state.t} /></div>
             <div>
               {state.faults.map((f) => <section key={f.part} role="alert"><h2 className="text-destructive">Problem with {f.part}</h2><p className="muted">{f.error}</p></section>)}
               {state.alerts.map((a) => <AlertCard key={a.id} a={a} session={state.session} act={act} />)}
-              {state.cases.map((c) => <CaseCard key={`${state.session}-${c.id}`} c={c} session={state.session} act={act} />)}
-              {!state.cases.length && <section><h2>Nobody followed yet</h2><p className="mt-1 text-muted-foreground">Click someone in the film.</p></section>}
+              {state.cases.map((c) => <CaseCard key={`${state.session}-${c.id}`} c={c} session={state.session} act={act}
+                offence={film.offences[String(c.id)]} onOffence={(text) => setOffence(c.id, text)} />)}
+              {!state.cases.length && <section><h2>No offender marked yet</h2><p className="mt-1 text-muted-foreground">Click the person who committed the crime, in any camera. The models then look for them on all the others.</p></section>}
               <section>
-                <p className="text-muted-foreground">These are real people, not suspects. No crime is shown, and they have nothing to do with the crime map.</p>
+                <p className="text-muted-foreground">Film only people who agreed to it. An offence entered here is made up for the demo.</p>
                 <details className="mt-4">
                 <summary>How it works</summary>
-                <p className="text-muted-foreground">The models work on the film as you watch. When another camera sees someone alike, you are asked whether it is the same person.</p>
+                <p className="text-muted-foreground">The models see your clips for the first time as they play. When another camera sees someone alike after they left, it follows them, or asks you whether it is the same person.</p>
                 <p className="mt-2 text-muted-foreground">People are matched by their clothes, never by their face. It can pick the wrong person, above all in the same uniform, so check each match.</p>
                 </details>
-                <p className="mt-4 text-xs text-muted-foreground">Film: <a className="link" href="https://mevadata.org" target="_blank" rel="noreferrer">Multiview Extended Video with Activities (MEVA)</a> by Kitware Inc. and IARPA, <a className="link" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. Cut, re-encoded and marked with boxes.</p>
               </section>
             </div>
           </aside>
         </>
       )}
-    </div></Shell>
+    </div></Shell></Names.Provider>
   );
 }

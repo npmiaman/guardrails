@@ -2,69 +2,65 @@
 
 import { ChevronLeft, ChevronRight, ImageOff } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { DRAWN_IMAGES } from "@/lib/config";
-import { clockAt, longDate, shortDate, toDay } from "@/lib/dates";
-import type { StillRequest } from "@/lib/still";
+import { clockAt, longDate, toDay } from "@/lib/dates";
+import { planFor, posterOf, type Part, type Want } from "@/lib/real-footage";
 import type { Track } from "@/lib/track";
 import type { Incident } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Film } from "./Film";
+import { useFootage } from "./RealFilm";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 
-/** The image for one step. `source` is the address of a real one, or what to draw for a simulated one. */
-export type Shot = { step: number; title: string; detail: string; street: string; clock: string; from: string; source: string | StillRequest };
+/** The picture for one step: the address of a record's own image, or which real video to play. */
+export type Shot = { step: number; title: string; detail: string; street: string; clock: string; from: string; source: string | Want };
+
+/** Steps that happen where the crime does, before the suspect leaves. */
+const AWAY = new Set(["move", "call", "changed", "detained"]);
 
 export function shotsOf(incident: Incident, track: Track): Shot[] {
+  const leaves = track.events.findIndex((e) => e.camera || (e.still && AWAY.has(e.still.shot)));
+  const scene = leaves < 0 ? track.events.length : leaves;
   return track.events.flatMap((e, step): Shot[] => {
     const clock = clockAt(incident.time, e.minute);
-    const about = { step, title: e.title, detail: e.detail, street: e.street, clock, from: e.still?.source ?? e.camera ?? "Camera" };
+    const about = { step, title: e.title, detail: e.detail, street: e.street, clock, from: e.camera ?? e.still?.source ?? "Camera" };
     if (e.image) return [{ ...about, source: e.image }];
-    if (!DRAWN_IMAGES || !e.still || !track.look) return [];
-    const hour = incident.time ? (+incident.time.slice(0, 2) + (+incident.time.slice(3, 5) + e.minute) / 60) % 24 : null;
-    return [{ ...about, source: { ...e.still, id: `${incident.id}:${step}`, at: e.at, street: e.street, look: track.look, date: shortDate(toDay(incident.date)), clock, hour } }];
+    if (!e.still) return [];
+    const part: Part = e.still.shot === "detained" ? { detained: true } : step < scene ? { scene: step, of: scene } : { after: step - scene };
+    return [{ ...about, source: { key: incident.id, offence: incident.offence, part } }];
   });
 }
 
-/** Address of an image once it is ready. The drawing code is only fetched when a simulated image is needed. */
-function useImage(source: string | StillRequest): { url: string | null; failed: boolean } {
-  const key = typeof source === "string" ? source : source.id;
-  const [state, setState] = useState<{ key: string; url: string | null; failed: boolean }>({ key, url: null, failed: false });
-  useEffect(() => {
-    if (typeof source === "string") return;
-    let wanted = true;
-    import("@/lib/still").then(({ stillFor }) => stillFor(source)).then(
-      (url) => { if (wanted) setState({ key, url, failed: false }); },
-      (e) => { console.error("Camera image:", e); if (wanted) setState({ key, url: null, failed: true }); },
-    );
-    return () => { wanted = false; };
-  }, [source, key]);
+/** Address of a step's thumbnail: the record's own image, or a saved frame of its real video. */
+function useImage(source: string | Want): { url: string | null; failed: boolean } {
+  const footage = useFootage();
   if (typeof source === "string") return { url: source, failed: false };
-  return state.key === key ? state : { url: null, failed: false };
+  if (footage === undefined) return { url: null, failed: false };
+  const plan = planFor(source, footage);
+  return plan ? { url: posterOf(plan), failed: false } : { url: null, failed: true };
 }
 
-const describe = (shot: Shot) => `${typeof shot.source === "string" ? "Camera image" : "Simulated camera footage"}, ${shot.clock}: ${shot.title}. ${shot.from}, ${shot.street}.`;
+const describe = (shot: Shot) => `${typeof shot.source === "string" ? "Camera image" : "Video"}, ${shot.clock}: ${shot.title}. ${shot.from}, ${shot.street}.`;
 
 function Picture({ shot, className }: { shot: Shot; className?: string }) {
   const { url, failed } = useImage(shot.source);
   const [broken, setBroken] = useState<string | null>(null);
-  const real = typeof shot.source === "string";
   return (
     <span className={cn("block aspect-video overflow-hidden bg-[#1b2330]", className)}>
-      {/* eslint-disable-next-line @next/next/no-img-element -- drawn in the browser, so there is nothing for the server to optimise */}
-      {url && url !== broken ? <img src={url} alt={describe(shot)} onError={() => setBroken(url)} className={cn("size-full", real ? "object-contain" : "object-cover")} /> : (
+      {/* eslint-disable-next-line @next/next/no-img-element -- small saved frames, nothing for the server to optimise */}
+      {url && url !== broken ? <img src={url} alt={describe(shot)} onError={() => setBroken(url)} className="size-full object-contain" /> : (
         <span className="flex size-full items-center justify-center gap-2 text-xs text-white/60" role="status">
-          {failed || url ? <><ImageOff className="size-4" /> No image</> : "Loading image"}
+          {failed || url ? <><ImageOff className="size-4" /> No footage</> : "Loading"}
         </span>
       )}
     </span>
   );
 }
 
-/** The film of a simulated step, or the real image of a recorded one. */
+/** The real video of a step, or the image of a recorded one. */
 export function Moving({ shot, paused, secondNow, className }: { shot: Shot; paused?: boolean; secondNow?: () => number | null; className?: string }) {
   if (typeof shot.source === "string") return <Picture shot={shot} className={className} />;
-  return <Film request={shot.source} label={describe(shot)} paused={paused} secondNow={secondNow} className={className} />;
+  return <Film want={shot.source} label={describe(shot)} paused={paused} secondNow={secondNow} className={className} />;
 }
 
 type ViewerProps = { shots: Shot[]; index: number; incident: Incident; onIndex: (index: number) => void; onClose: () => void };

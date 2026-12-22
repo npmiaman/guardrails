@@ -3,6 +3,7 @@ import { WEEKEND, WORKDAYS, type Field, type FilterState } from "./filters.ts";
 import { byHour, rank } from "./stats.ts";
 import { shortDate, toDay } from "./dates.ts";
 import type { Show } from "./ask.ts";
+import { STAGES, stageOf } from "./stages.ts";
 import type { Incident } from "./types.ts";
 
 const n = (v: number) => v.toLocaleString("en");
@@ -38,6 +39,7 @@ export function scopeText(f: FilterState, where: string, days: number): string {
   return [
     where,
     f.station && `recorded by ${f.station} station`,
+    f.stage && `at the stage "${f.stage}"`,
     f.hours && `between ${hourText(f.hours[0])} and ${hourText(f.hours[1])}`,
     f.weekdays.length > 0 && `on ${weekdaysText(f.weekdays)}`,
     `in the last ${days === 1 ? "day" : `${days} days`}`,
@@ -61,11 +63,11 @@ function changeText({ days, now, before }: NonNullable<Facts["change"]>): string
   return `The last ${days} days had ${n(now)}, ${against} the ${days} days before.`;
 }
 
-/** The busiest four hours in a row. */
-export function busiestHours(incidents: Incident[]): { from: number; count: number; known: number } {
+/** The busiest hours in a row, four unless told otherwise. */
+export function busiestHours(incidents: Incident[], width = 4): { from: number; count: number; known: number } {
   const hours = Array.from({ length: 24 }, (_, h) => byHour(incidents).reduce((a, day) => a + day[h], 0));
   const known = hours.reduce((a, b) => a + b, 0);
-  const windows = hours.map((_, from) => ({ from, count: [0, 1, 2, 3].reduce((a, k) => a + hours[(from + k) % 24], 0) }));
+  const windows = hours.map((_, from) => ({ from, count: Array.from({ length: width }, (_, k) => hours[(from + k) % 24]).reduce((a, b) => a + b, 0) }));
   return { ...windows.reduce((a, b) => (b.count > a.count ? b : a)), known };
 }
 
@@ -94,13 +96,15 @@ export function answer(show: Show, by: Field, facts: Facts): { lead: string; res
     }
   }
   if (show === "when") {
-    const busy = busiestHours(counted);
+    // With the time already narrowed, four hours could run outside it.
+    const width = filters.hours ? 1 : 4;
+    const busy = busiestHours(counted, width);
     if (busy.known) {
       const byWeekday = byHour(counted).map((row, day) => ({ day, count: row.reduce((a, b) => a + b, 0) })).sort((a, b) => b.count - a.count);
-      const tied = byWeekday[0].count === byWeekday[1].count;
+      const top = byWeekday.filter((d) => d.count === byWeekday[0].count);
       return {
-        lead: `The busiest four hours are ${hourText(busy.from)} to ${hourText(busy.from + 4)}, with ${n(busy.count)} of ${n(busy.known)}.`,
-        rest: join(!tied && !filters.weekdays.length && `${DAY_NAMES[byWeekday[0].day]} has the most of any day (${n(byWeekday[0].count)}).`, busy.known < total && outOf, few),
+        lead: `The busiest ${width === 1 ? "hour is" : "four hours are"} ${hourText(busy.from)} to ${hourText(busy.from + width)}, with ${n(busy.count)} of ${n(busy.known)}.`,
+        rest: join(top.length <= 3 && !filters.weekdays.length && `${listed(top.map((d) => DAY_NAMES[d.day]))} ${top.length > 1 ? "have" : "has"} the most of any day (${n(top[0].count)}${top.length > 1 ? " each" : ""}).`, busy.known < total && outOf, few),
       };
     }
   }
@@ -109,6 +113,17 @@ export function answer(show: Show, by: Field, facts: Facts): { lead: string; res
     const known = counted.filter((i) => i.detected !== null);
     const yes = known.filter((i) => i.detected).length;
     if (known.length) return { lead: `${Math.round((yes / known.length) * 100)}% are detected: ${n(yes)} of ${n(known.length)}.`, rest: join(known.length < total && outOf, few) };
+  }
+  if (show === "stage") {
+    const stages = STAGES.map((stage) => ({ stage, count: counted.filter((i) => stageOf(i) === stage).length })).filter((s) => s.count).sort((a, b) => b.count - a.count);
+    const staged = stages.reduce((a, s) => a + s.count, 0);
+    if (staged) {
+      const [top, ...rest] = stages;
+      return {
+        lead: `Most stand at “${top.stage}”: ${n(top.count)} of ${n(staged)}.`,
+        rest: join(rest.length > 0 && `Then ${listed(rest.map((s) => `${n(s.count)} at “${s.stage}”`))}.`, staged < total && outOf, few),
+      };
+    }
   }
   if (show === "suspects") return { lead: `${base[0].toUpperCase()}${base.slice(1)}`, rest: facts.followed ? `The latest ${facts.followed === 1 ? "one is a red dot" : `${facts.followed} are red dots`} on the map.` : "None of these suspects is being followed on the map." };
   if (show === "list") {

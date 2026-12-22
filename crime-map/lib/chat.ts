@@ -62,8 +62,8 @@ export function recordsText(incidents: Incident[], through: string, days: number
     `By weekday: ${by(incidents, (i) => DAYS[weekday(toDay(i.date))])}`,
     ...rank(incidents, "offence").map(({ name }) => { const of = incidents.filter((i) => i.offence === name); return `${name}, by neighbourhood: ${counts(rank(of, "area"))}. By time of day: ${by(of, part)}`; }),
   ];
-  const rows = incidents.map((i) => [i.caseNumber, i.date, DAYS[weekday(toDay(i.date))], i.time ?? "", i.offence, i.street, i.area, i.station, i.detected === null ? "" : i.detected ? "detected" : "undetected"].join("|"));
-  return `<counts>\n${lines.join("\n")}\n</counts>\n<records>\ncase|date|weekday|time|offence|street|neighbourhood|police station|status\n${rows.join("\n")}\n</records>`;
+  const rows = incidents.map((i) => [i.caseNumber, i.date, DAYS[weekday(toDay(i.date))], i.time ?? "", i.offence, i.street, i.area, i.station, i.detected === null ? "" : i.detected ? "detected" : "undetected", i.steps?.at(-1)?.stage ?? ""].join("|"));
+  return `<counts>\n${lines.join("\n")}\n</counts>\n<records>\ncase|date|weekday|time|offence|street|neighbourhood|police station|status|stage\n${rows.join("\n")}\n</records>`;
 }
 
 /** The exact count for a question the word rules read completely. Null when any of it was not understood. */
@@ -74,8 +74,8 @@ export function countFor(question: string, incidents: Incident[], through: strin
     ...names("street").map((name): Found => ({ kind: "Street", name })),
     ...names("station").map((name): Found => ({ kind: "Police station", name })),
   ];
-  const r = readQuestion(question, { places, offences: names("offence"), cases: [] });
-  if (!r.understood || r.refine || r.negated || r.others.length || r.unused.length) return null;
+  const r = readQuestion(question, { places, offences: names("offence"), cases: [], stages: incidents.some((i) => i.steps?.length) });
+  if (!r.understood || r.refine || r.cannot !== null || r.others.length || r.unused.length) return null;
   const f: FilterState = { ...START, ...r.part };
   f.days = Math.min(f.days, days);
   if (r.place?.kind === "Street") f.street = r.place.name;

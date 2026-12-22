@@ -1,12 +1,15 @@
 import "server-only";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { claudeProgram } from "./claude-path";
 
 const MODEL = process.env.CHAT_MODEL ?? "sonnet";
 const LIMIT = 120_000;
+const PROGRAM = claudeProgram(process.env, process.platform === "win32", existsSync);
 
 /**
  * Asks the `claude` program on this computer, which must be logged in, and gives its words as they arrive.
@@ -14,7 +17,7 @@ const LIMIT = 120_000;
  */
 export async function* askClaude(rules: string, prompt: string, signal: AbortSignal): AsyncGenerator<string> {
   const empty = await mkdtemp(path.join(tmpdir(), "crime-chat-"));
-  const child = spawn("claude", ["-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--no-chrome", "--model", MODEL, "--effort", "low",
+  const child = spawn(PROGRAM, ["-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--no-chrome", "--model", MODEL, "--effort", "low",
     "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--system-prompt", rules],
   { cwd: empty, stdio: ["pipe", "pipe", "ignore"], signal: AbortSignal.any([signal, AbortSignal.timeout(LIMIT)]) });
   const failed = new Promise<Error | null>((done) => {

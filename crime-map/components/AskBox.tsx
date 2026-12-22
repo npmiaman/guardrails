@@ -2,7 +2,8 @@
 
 import { ArrowUp, Building2, FolderOpen, MapPin, Paperclip, Shield, Signpost } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { plain, type Found } from "@/lib/ask";
+import type { Found } from "@/lib/ask";
+import { plain } from "@/lib/filters";
 import { Button } from "./ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 

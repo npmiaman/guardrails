@@ -3,7 +3,7 @@ import type { LngLat, Locator, Station } from "./geo.ts";
 import { distance, nearestStations } from "./geo.ts";
 import type { Incident } from "./types.ts";
 
-/** How a simulated camera image is staged. lib/still.ts draws each of these. */
+/** What happens in a step. lib/real-footage.ts picks the part of a real video for it. */
 export type StillShot =
   | "wait" | "take" | "demand" | "approach" | "alarm" | "parked" | "start" | "watch" | "window" | "rucksack" | "riders" | "snatch"
   | "group" | "shop" | "meet" | "envelope" | "crowd" | "stones" | "scatter" | "argument" | "flees" | "helped" | "officers"

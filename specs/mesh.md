@@ -10,7 +10,9 @@ elsewhere.
 ## Deciding
 Cameras are linked to their nearest neighbours by location. Each new track in reach gets a weight:
 
-- **Look:** how much likelier this similarity is for the same person than for a stranger.
+- **Look:** how much likelier this similarity is for the same person than for a stranger. Half comes from the original mark,
+  which is fixed once the marked track is 5 s old (a first glimpse is a poor likeness), and half from the latest sighting. So a case cannot drift onto someone else unnoticed.
+  The numbers that turn similarity into evidence are in `guardrails/calibration.json`, the only copy.
 - **Place or time:** with calibrated cameras, whether they are where the target could have walked to.
   Otherwise, whether the travel time fits, against how often strangers appear at that camera.
 
@@ -31,3 +33,4 @@ confirmed. Cameras that are offline are not expected to show anyone.
 - Between separate cameras, look alone is weak, so most reappearances need the operator. See the
   Market-1501 row in [evaluation.md](evaluation.md).
 - Vehicle look calibration is a guess until it is measured.
+- The stated probability is not reliable on video: see "Is 90% really 90%?" in [evaluation.md](evaluation.md).

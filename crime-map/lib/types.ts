@@ -1,3 +1,4 @@
+import type { Step } from "./stages";
 import type { Track } from "./track";
 
 export type Group = "people" | "property" | "other";
@@ -23,6 +24,8 @@ export type Report = {
   station: string;
   /** Whether the case is detected (solved). Null when the source does not say. */
   detected: boolean | null;
+  /** How the case has moved along, oldest first. Only the sample has these for now. */
+  steps?: Step[];
   /** Where the suspect went, when the source knows. */
   track?: Track;
 };

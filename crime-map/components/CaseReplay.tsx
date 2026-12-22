@@ -65,7 +65,7 @@ export function CaseReplay({ incident, track, cameras, simulated, step, playback
         <Button size="sm" className="rounded-full" onClick={() => onPlayback({ mode: "playing", from: 0 })}><Play /> Replay</Button>
       </div>
       {look && <p className="text-muted-foreground">{look.shirt[0].toUpperCase() + look.shirt.slice(1)} shirt, {look.trousers} trousers{look.vehicle && `, ${look.vehicle} ${look.vehicleKind}`}.{look.changes && ` Later in a ${look.changed} shirt.`}</p>}
-      {simulated && <p className="muted mt-1">The people, movements{shots.length > 0 && ", footage"} and live position are simulated.</p>}
+      {simulated && <p className="muted mt-1">The case, movements and live position are simulated.{shots.length > 0 && " The footage is real CCTV of the same kind of crime, from elsewhere."}</p>}
       <ol ref={list} className="steps">
         {track.events.map((e, i) => {
           const now = i === step;

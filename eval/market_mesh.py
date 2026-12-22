@@ -1,13 +1,15 @@
 """Replay real pedestrians across 6 real cameras (Market-1501) through the production Mesh.
 
 Learns appearance calibration and travel times on the 751 training people, scores on 750 others.
-usage: market_mesh.py [mesh|nomesh] [auto_threshold] [human]
+usage: market_mesh.py [mesh|nomesh] [auto_threshold] [human] [write]
 human = an operator who confirms the right person when it is in the shortlist of 3
+write = make the calibration fitted here the one the engine uses
 """
-import json, re, sys
+import re, sys
 from collections import defaultdict
 import numpy as np
 sys.path.insert(0, ".")
+from guardrails import calibration
 from guardrails.mesh import HORIZON, Mesh, Transit
 
 FPS, CAMS = 25, range(1, 7)
@@ -31,7 +33,7 @@ def tracklets(*splits):
         for i, x in enumerate(out[s]): x["id"] = i
     return out
 
-mode, auto, human = sys.argv[1], float(sys.argv[2]), len(sys.argv) > 3
+mode, auto, human = sys.argv[1], float(sys.argv[2]), "human" in sys.argv
 train, test = tracklets("bounding_box_train"), tracklets("bounding_box_test", "query")
 same, diff, trips = [], [], []
 rng = np.random.default_rng(0)
@@ -50,7 +52,8 @@ x = np.r_[same, diff]; y = np.r_[np.ones(len(same)), np.zeros(len(diff))]
 wt = np.where(y == 1, .5 / len(same), .5 / len(diff)); X = np.c_[x, np.ones_like(x)]; w = np.zeros(2)
 for _ in range(50):
     p = 1 / (1 + np.exp(-X @ w)); w += np.linalg.solve((X * (wt * p * (1 - p))[:, None]).T @ X + 1e-9 * np.eye(2), X.T @ (wt * (y - p)))
-json.dump({"person": [float(w[0]), float(w[1])]}, open("guardrails/calibration.json", "w"))
+print(f"look calibration: slope {w[0]:.2f}, offset {w[1]:.2f}; the engine uses", calibration.load()["person"])
+if "write" in sys.argv: calibration.save("person", *w, "Market-1501, the 751 training people (eval/market_mesh.py)")
 
 def transit():
     tr = Transit(CAMS)

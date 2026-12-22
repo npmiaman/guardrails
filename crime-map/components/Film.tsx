@@ -1,69 +1,33 @@
 "use client";
 
-import { ImageOff } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import type { Film as Drawn, StillRequest } from "@/lib/still";
-import { CLIP } from "@/lib/track";
+import { VideoOff } from "lucide-react";
+import { useMemo } from "react";
+import { planFor, type Want } from "@/lib/real-footage";
 import { cn } from "@/lib/utils";
+import { RealFilm, useFootage } from "./RealFilm";
 
 type Props = {
-  request: StillRequest;
+  want: Want;
   /** What is happening, for people who cannot see it. */
   label: string;
   /** Holds the picture still. */
   paused?: boolean;
-  /** Second of the film to show, asked for each frame. Without it the clip plays over and over. */
+  /** Second of the step to show, asked for each frame (seconds since 1970 for a camera). Without it the step plays over and over. */
   secondNow?: () => number | null;
-  /** Time in the stamp, asked for each frame. */
-  clockNow?: () => string;
-  /** Changing it draws a paused film again. */
+  /** Changing it shows a paused video again. */
   moment?: number;
   className?: string;
 };
 
-const FRAME = 1000 / 24;
-
-/** Simulated camera footage. It is drawn while it plays, and only while it is on screen. */
-export function Film({ request, label, paused = false, secondNow, clockNow, moment, className }: Props) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
-  const latest = useRef({ paused, secondNow, clockNow, redraw: true });
-  useEffect(() => { latest.current = { paused, secondNow, clockNow, redraw: true }; }, [paused, secondNow, clockNow, moment]);
-
-  useEffect(() => {
-    const on = canvas.current?.getContext("2d");
-    if (!on) return;
-    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let film: Drawn | null = null, wanted = true, frame = 0, drawn = -Infinity, seen = true, played = 0, before = 0;
-    latest.current.redraw = true;
-    const watch = new IntersectionObserver(([e]) => { seen = e.isIntersecting; });
-    watch.observe(on.canvas);
-    const tick = (now: number) => {
-      frame = requestAnimationFrame(tick);
-      if (!film || !seen || now - drawn < FRAME - 4) return;
-      const { paused, secondNow, clockNow, redraw } = latest.current;
-      if ((paused || (calm && !secondNow)) && !redraw) { before = now; return; }
-      if (!paused) played += Math.min(now - before, 100) / 1000;
-      before = drawn = now;
-      latest.current.redraw = false;
-      film.draw(on, secondNow?.() ?? (calm ? CLIP / 2 : played % CLIP), clockNow?.());
-    };
-    import("@/lib/still").then(({ filmFor }) => filmFor(request)).then(
-      (made) => { if (!wanted) { made.close(); return; } film = made; before = performance.now(); setState("ready"); frame = requestAnimationFrame(tick); },
-      (e) => { console.error("Camera film:", e); if (wanted) setState("failed"); },
-    );
-    return () => { wanted = false; cancelAnimationFrame(frame); watch.disconnect(); film?.close(); };
-  }, [request]);
-
+/** Real video for a step or a camera. Where there is none, it says so: nothing is drawn in its place. */
+export function Film({ want, label, className, ...rest }: Props) {
+  const footage = useFootage();
+  const plan = useMemo(() => planFor(want, footage ?? null), [want, footage]);
+  if (footage === undefined) return <span className={cn("relative block aspect-video bg-[#1b2330]", className)} role="status" aria-label="Loading footage" />;
+  if (plan && footage) return <RealFilm plan={plan} clip={footage.clips[plan.clip]} label={label} className={className} {...rest} />;
   return (
-    <span className={cn("relative block aspect-video overflow-hidden bg-[#1b2330]", className)}>
-      <canvas ref={canvas} width={960} height={540} role="img" aria-label={label} className="block size-full" />
-      {state !== "ready" && (
-        <span className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-white/60" role="status">
-          {state === "failed" ? <><ImageOff className="size-4" /> No footage</> : "Loading footage"}
-        </span>
-      )}
+    <span className={cn("flex aspect-video flex-col items-center justify-center gap-1 bg-[#1b2330] text-xs text-white/60", className)} role="img" aria-label={`No footage: ${label}`}>
+      <VideoOff className="size-4" /> No footage
     </span>
   );
 }
-

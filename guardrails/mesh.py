@@ -21,6 +21,7 @@ SHIFT = 2.0        # s, keeps log(dt) finite for overlapping views
 CROWD = 0.1        # strangers per square metre to assume when matching by position
 SURPRISE = 0.05    # share of trips that take an unusual time
 SAME_PRIOR = math.log(0.1)  # before looking, how likely two candidates are one person (log odds)
+SETTLE = 5.0       # s, age of a track at which its look is a fair average. A mark made earlier improves until then
 HORIZON = 600.0    # s, how long after the last sighting a reappearance is considered
 
 
@@ -126,6 +127,10 @@ class Case:
     status: str = "tracking"        # tracking | lost | closed
     candidates: dict = field(default_factory=dict)  # (cam, track) -> {w, first, last, emb, p}
     rejected: set = field(default_factory=set)
+    mark: object = None             # look of the marked track, fixed once that track is SETTLE old
+
+    def __post_init__(self):
+        self.mark = self.trail[0]["emb"]
 
     @property
     def last(self):
@@ -143,8 +148,10 @@ class Case:
 
     def look(self, emb):
         """Similarity to the ORIGINAL mark and to the latest sighting. Always keeping the original
-        in the score stops the case slowly drifting onto someone else."""
-        return 0.5 * float(self.trail[0]["emb"] @ emb) + 0.5 * float(self.last["emb"] @ emb)
+        in the score stops the case slowly drifting onto someone else. The first sighting's own look
+        is no substitute: it keeps changing for as long as that track is in view, whoever it is on."""
+        known = [e for e in (self.mark, self.last["emb"]) if e is not None]
+        return sum(float(e @ emb) for e in known) / len(known) if known else 0.0
 
 
 def position_ratio(case, path):
@@ -182,17 +189,24 @@ class Mesh:
         self.transit, self.calibration = transit, calibration
         self.auto, self.suggest, self.auto_kinds = auto, suggest, auto_kinds
         self.cases, self.claimed = {}, set()
+        self.events = []        # what happened to cases and why, for the audit log. The engine empties it
         self.arrivals, self.start = defaultdict(dict), None      # arrivals: track -> last seen, past hour
 
     def open_case(self, cam, track, kind, first, t, emb, reason, path=None):
         """Start following a track. If an open case already owns it, that case is returned."""
         for case in self.cases.values():
             if case.status == "tracking" and any(self._same(h, cam, track) for h in case.trail):
+                self._event("open", case, cam, track, human=True, reason=reason, changed=False)
                 return case
         case = Case(len(self.cases) + 1, kind, reason, [self._hop(cam, track, first, t, 1.0, emb, path)])
         self.cases[case.id] = case
         self.claimed.add((cam, track))
+        self._event("open", case, cam, track, human=True, reason=reason)
         return case
+
+    def _event(self, action, case, cam=None, track=None, human=False, **why):
+        self.events.append({"action": action, "by": "operator" if human else "system", "case": case.id,
+                            **({} if cam is None else {"cam": cam, "track": track}), **why})
 
     def _same(self, hop, cam, track):
         """Is this the track of that sighting? Site cameras share track numbers."""
@@ -207,8 +221,8 @@ class Mesh:
         return (len(self.arrivals[cam, kind]) + 1) / (min(max(t - (self.start or 0), 0), 3600) + 30)
 
     def observe(self, cam, track, kind, first, t, emb, path=None):
-        """One track's current state: its start, latest time, averaged embedding, and
-        ground path {t: (x, y, sd)} if the camera is calibrated.
+        """One track's current state: its start, latest time, averaged embedding (None if its look could
+        not be worked out), and ground path {t: (x, y, sd)} if the camera is calibrated.
         Returns the id of the case this track belongs to, if any."""
         if self.start is None:
             self.start = first
@@ -217,7 +231,9 @@ class Mesh:
         for case in self.cases.values():
             for hop in case.trail if case.status == "tracking" else ():
                 if (hop["cam"], hop["track"]) == key:
-                    hop.update(last=t, emb=emb, path=dict(path or {}))
+                    if hop is case.trail[0] and emb is not None and (case.mark is None or t - hop["first"] <= SETTLE):
+                        case.mark = emb
+                    hop.update(last=t, emb=hop["emb"] if emb is None else emb, path=dict(path or {}))
                     owner = case.id
         if owner or key in self.claimed:
             return owner
@@ -227,7 +243,10 @@ class Mesh:
                 case.trail.append(self._hop(cam, track, first, t, 1.0, emb, path))
                 case.candidates.pop(key, None)
                 self.claimed.add(key)
+                self._event("same_track", case, cam, track)
                 return case.id
+        if emb is None:
+            return None
         for case in self.cases.values():
             if case.status != "tracking" or case.kind != kind or key in case.rejected:
                 continue
@@ -246,7 +265,7 @@ class Mesh:
                 if case.candidates.pop(key, None):
                     self._rescore(case)
                 continue
-            case.candidates[key] = {"w": w, "first": first, "last": t, "emb": emb, "path": path}
+            case.candidates[key] = {"w": w, "first": first, "last": t, "emb": emb, "path": path, "look": llr, "fit": fit}
             self._rescore(case)
             if kind in self.auto_kinds and case.candidates[key]["p"] >= self.auto:
                 self.accept(case.id, cam, track)
@@ -275,15 +294,20 @@ class Mesh:
         c = case.candidates[cam, track]
         if human:   # only human-checked trips teach the mesh, so mistakes don't reinforce themselves
             self.transit[case.kind].learn(case.last["cam"], cam, c["first"] - case.last["last"])
+        came = case.last
         case.trail.append(self._hop(cam, track, c["first"], c["last"], c["p"], c["emb"], c["path"]))
         case.candidates = {}
+        self._event("accept", case, cam, track, human, from_cam=came["cam"], from_track=came["track"],
+                    p=round(c["p"], 4), look=round(c["look"], 3), fit=round(c["fit"], 6))
         self.claimed.add((cam, track))
 
     def reject(self, case_id, cam, track):
         """Not our target. If the case already moved there, roll it back to the previous sighting."""
-        case = self.cases[case_id]
+        case, dropped = self.cases[case_id], 0
         if case.status != "tracking":
+            self._event("reject", case, cam, track, human=True, changed=False)
             return
+        new = (cam, track) not in case.rejected
         for c in self.site | {cam} if cam in self.site else {cam}:     # the same person in every site camera
             case.rejected.add((c, track))
             case.candidates.pop((c, track), None)
@@ -291,8 +315,10 @@ class Mesh:
             if self._same(hop, cam, track):
                 for h in case.trail[i:]:
                     self.claimed.discard((h["cam"], h["track"]))
+                dropped = len(case.trail) - i
                 case.trail, case.candidates = case.trail[:i], {}
                 break
+        self._event("reject", case, cam, track, human=True, dropped=dropped, **({} if new or dropped else {"changed": False}))
         self._rescore(case)
 
     def suggestions(self, case):
@@ -309,7 +335,12 @@ class Mesh:
                 for b, (share, mu, sd) in self.transit[case.kind].edges(case.last["cam"]).items() if share >= 0.05}
 
     def close(self, case_id):
-        self._end(self.cases[case_id], "closed")
+        case = self.cases[case_id]
+        if case.status == "tracking":
+            self._end(case, "closed")
+            self._event("close", case, human=True)
+        else:       # already over: keep how it ended
+            self._event("close", case, human=True, changed=False)
 
     def _end(self, case, status):
         case.status, case.candidates = status, {}
@@ -319,6 +350,7 @@ class Mesh:
         for case in self.cases.values():
             if case.status == "tracking" and t - case.last["last"] > HORIZON:
                 self._end(case, "lost")
+                self._event("lost", case, case.last["cam"], case.last["track"], last_seen=round(case.last["last"], 1))
         for seen in self.arrivals.values():
             while seen and t - next(iter(seen.values())) > 3600:
                 del seen[next(iter(seen))]

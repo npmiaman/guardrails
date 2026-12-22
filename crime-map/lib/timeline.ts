@@ -16,7 +16,7 @@ export const namesIn = (text: string) => [...found(text, CASE), ...found(text, C
 
 export function timelineOf(incident: Incident & LngLat, track: Track): string {
   const { look } = track;
-  const head = `${incident.caseNumber}: ${incident.offence} on ${incident.date}, ${incident.street || "street unknown"}, ${incident.area}. ${incident.detected === null ? "Status unknown" : incident.detected ? "Detected" : "Undetected"}.`;
+  const head = `${incident.caseNumber}: ${incident.offence} on ${incident.date}, ${incident.street || "street unknown"}, ${incident.area}. ${incident.detected === null ? "Status unknown" : incident.detected ? "Detected" : "Undetected"}.${incident.steps?.length ? ` Stage: ${incident.steps.map((s) => `${s.stage} ${s.date}`).join(", then ")}.` : ""}`;
   const seen = look && `Suspect wore a ${look.shirt} shirt and ${look.trousers} trousers${look.vehicle && `, with a ${look.vehicle} ${look.vehicleKind}`}.${look.changes ? ` Later a ${look.changed} shirt.` : ""}`;
   const steps = track.events.map((e) => {
     const away = distance(incident, e.at);
