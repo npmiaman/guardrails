@@ -1,12 +1,10 @@
-ultralytics>=8.3
-torch
-torchvision
-opencv-python
-numpy
-scipy
-onnxruntime
-fastapi
-uvicorn
-lap
-pytest
-playwright
+# Exact versions, because scores move with them. After changing one, run the evaluation again (specs/evaluation.md).
+ultralytics==8.4.251
+torch==2.14.1
+torchvision==0.29.1
+opencv-python==5.1.0.95
+numpy==2.5.5
+scipy==1.18.1
+onnxruntime==1.32.0
+fastapi==0.168.3
+uvicorn==0.58.0

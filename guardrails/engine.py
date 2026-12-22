@@ -1,45 +1,79 @@
 """Reads every camera, tracks inside each one, and feeds finished evidence to the mesh."""
 import json
 import math
+import os
+import re
+import secrets
 import threading
 import time
 import traceback
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from pathlib import Path
+from urllib.parse import quote
 
 import cv2
 import numpy as np
 
+from . import calibration
 from .incidents import Incidents
 from .mesh import Mesh, Transit, build_graph
 from .rules import Rules
-from .site import Ground, Site
+from .site import Ground, Site, to_metres
 from .tracker import Tracker
 from .vision import Detector, Embedder
 
-# (slope, offset): similarity -> log likelihood ratio.
-# person: fitted on Market-1501 (eval/market_mesh.py). vehicle: PROVISIONAL GUESS, only used to sort
-# suggestions, never to follow automatically.
-CALIBRATION = {"person": (24.9, -15.85), "vehicle": (12.0, -7.0)}
+CALIBRATION = calibration.load()        # (slope, offset) per kind: similarity -> log likelihood ratio
 MIN_OBS = 3            # looks needed before a track may be matched
 OFFLINE_AFTER = 10.0   # s without a frame
+FORGET = 900.0         # s, how long a track that left, or an alert nobody answered, is kept
+FADE = 0.9             # weight of a track's earlier looks at each new one: a swapped track recovers instead of staying mixed
+MAX_ALERTS = 200       # waiting at once. Beyond that the oldest expire, and that is logged and shown
+MIN_FPS = 1.8          # the tracker is tested at 2 frames a second and up; leaves room for uneven timing
+FAR = 50.0             # m. A camera whose picture lands further than this from the camera is set up wrong
+
+
+def with_secrets(source):
+    """Fill in ${NAME} from the environment, so that camera passwords stay out of the config file.
+    Inside an address the value is escaped; a variable that holds the whole address is used as it is."""
+    def fill(m):
+        if m[1] not in os.environ:
+            raise RuntimeError(f"camera source needs the environment variable {m[1]}, which is not set")
+        return os.environ[m[1]] if m[0] == source else quote(os.environ[m[1]], safe="")
+    return re.sub(r"\$\{(\w+)\}", fill, source) if isinstance(source, str) else source
 
 
 class Camera:
     def __init__(self, cfg, root, origin):
-        self.id, self.cfg, self.src = cfg["id"], cfg, cfg["source"]
+        self.id, self.cfg, self.src = cfg["id"], cfg, with_secrets(cfg["source"])
         self.live = isinstance(self.src, int) or "://" in self.src
         if not self.live:
             self.src = str(root / self.src)
         self.cap = cv2.VideoCapture(self.src)
         if not self.live and not self.cap.isOpened():
-            raise RuntimeError(f"{self.id}: cannot open {self.src}")
+            raise RuntimeError(f"{self.id}: cannot open {cfg['source']}")     # never the filled-in address
         self.fps = self.cap.get(cv2.CAP_PROP_FPS) or 25
         self.ground, self.tracker, self.rules = Ground(cfg, origin), Tracker(CALIBRATION), Rules(cfg.get("rules"))
         self.tracks, self.boxes, self.jpeg = {}, {}, None
         self.latest, self.pos, self.done, self.last_ok = None, 0, False, time.time()
+        self.times, self.failed = deque(maxlen=50), -math.inf       # when frames were processed; when work on one last failed
+        self.warning = self._misplaced(origin)
         if self.live:
             threading.Thread(target=self._grab, daemon=True).start()
+
+    def _misplaced(self, origin):
+        """A homography in another frame than metres east/north of the first camera puts people in the wrong
+        place on the map without any error. This catches gross mistakes, not small ones."""
+        w, h = self.cap.get(cv2.CAP_PROP_FRAME_WIDTH), self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        if "homography" not in self.cfg or not (w and h):
+            return None
+        away = math.dist(self.ground._map(w / 2, h - 1), to_metres((self.cfg["lat"], self.cfg["lon"]), origin))
+        return None if away <= FAR else (f"map position is probably wrong: the ground in front of this camera comes out {away:.0f} m "
+                                         "from it. See homography in specs/system.md")
+
+    def rate(self, t):
+        """Frames a second reaching the tracker over the last 10 s, or None before that is known."""
+        times = [x for x in list(self.times) if t - x <= 10]
+        return (len(times) - 1) / (times[-1] - times[0]) if len(times) > 2 and times[-1] - times[0] >= 2 else None
 
     def _grab(self):
         """Keep only the newest frame so a slow model never falls behind; reconnect on failure."""
@@ -73,7 +107,7 @@ class Camera:
 class Engine:
     def __init__(self, config_path, step_s=0.2, realtime=True):
         path = Path(config_path).resolve()
-        cfg = json.loads(path.read_text())
+        cfg = json.loads(path.read_text(encoding="utf-8"))
         origin = cfg["cameras"][0]["lat"], cfg["cameras"][0]["lon"]
         self.cameras = {c["id"]: Camera(c, path.parent, origin) for c in cfg["cameras"]}
         self.detector = Detector()
@@ -84,14 +118,48 @@ class Engine:
         self.site = Site(CALIBRATION)
         self.incidents = Incidents() if cfg.get("incidents") else None      # experimental, see specs/detection.md
         self.embed = Embedder()
-        self.crops = OrderedDict()      # (cam, track) -> jpeg, newest 5000
-        self.alerts, self.audit = [], path.parent / "audit.log"
+        self.crops, self.crop_t = OrderedDict(), {}     # (cam, track) -> jpeg, newest 5000; -> when last seen
+        self.alerts, self.next_alert, self.expired = [], 1, 0        # waiting for the operator; how many nobody answered
+        self.audit, self.session = path.parent / "audit.log", secrets.token_hex(6)
+        self.map_tiles = cfg.get("map_tiles")           # none unless asked for: tiles tell their server where the cameras are
+        keep = cfg.get("retention", {})
+        self.crop_s, self.audit_days = 60 * keep.get("crops_minutes", 60), keep.get("audit_days")
         self.step_s, self.realtime, self.t = step_s, realtime, 0.0
-        self.lock, self.error = threading.Lock(), None
+        self.lock, self.took, self.tidied = threading.Lock(), None, -math.inf
+        self.faults, self.fault_lock = {}, threading.Lock()          # part that failed -> what and how often, until acknowledged
 
-    def log(self, **event):
-        with self.audit.open("a") as f:
-            f.write(json.dumps({"at": time.time(), "t": round(self.t, 1), **event}) + "\n")
+    def log(self, by="system", **event):
+        """One line per event. `session` differs for every run; with it, case, track and alert numbers are unique.
+        `who` stays "unauthenticated" until there is a login."""
+        with self.audit.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": time.time(), "session": self.session, "t": round(self.t, 1), "by": by,
+                                **({"who": "unauthenticated"} if by == "operator" else {}), **event}) + "\n")
+
+    def _flush(self):
+        """Write what happened to cases since last time. Hold the lock."""
+        events, self.mesh.events = self.mesh.events, []
+        for e in events:
+            self.log(**e)
+
+    def _fault(self, part, e, cam=None):
+        """Something failed: keep the rest going, and keep saying so until the operator has seen it."""
+        text = f"{type(e).__name__}: {e}"
+        if cam:
+            cam.failed = self.t
+        with self.fault_lock:
+            f = self.faults.get(part)
+            if f is None or f["error"] != text:         # the first time only: it may repeat on every frame
+                traceback.print_exception(type(e), e, e.__traceback__)
+                self.log(action="error", part=part, error=text)
+            self.faults[part] = {"part": part, "error": text, "count": f["count"] + 1 if f else 1,
+                                 "first": f["first"] if f else round(self.t, 1), "last": round(self.t, 1)}
+
+    def acknowledge(self):
+        """The operator has seen the errors. One that is still happening comes straight back."""
+        with self.fault_lock:
+            seen, self.faults = self.faults, {}
+        with self.lock:
+            self.log("operator", action="acknowledge", errors=list(seen.values()), **({} if seen else {"changed": False}))
 
     def step(self):
         offline = {c.id for c in self.cameras.values() if c.offline}
@@ -100,23 +168,67 @@ class Engine:
                 tr.set_offline(offline)
         seen = []
         for cam in self.cameras.values():
-            frame = cam.read(self.t)
-            if frame is not None:
-                seen.append((cam, frame, self._detect(cam, frame)))
-            elif cam.offline:
-                cam.boxes = {}
+            try:        # one camera failing must not stop the others
+                frame = cam.read(self.t)
+                if frame is not None:
+                    seen.append((cam, frame, self._detect(cam, frame)))
+                elif cam.offline:
+                    cam.boxes = {}
+            except Exception as e:
+                self._fault(cam.id, e, cam)
         shared = {cam.id: found for cam, _, found in seen if cam.ground.H is not None}
         if shared:
-            self.site.update(self.t, shared)
+            try:
+                self.site.update(self.t, shared)
+            except Exception as e:
+                self._fault("shared tracker", e)
         for cam, frame, found in seen:
-            if cam.id not in shared:
-                for d, tid in zip(found, cam.tracker.update(self.t, found)):
-                    d["id"] = tid
-            self._process(cam, frame, [d for d in found if d.get("id") is not None])
+            try:
+                if cam.id not in shared:
+                    for d, tid in zip(found, cam.tracker.update(self.t, found)):
+                        d["id"] = tid
+                self._process(cam, frame, [d for d in found if d.get("id") is not None])
+                cam.times.append(self.t)
+            except Exception as e:
+                self._fault(cam.id, e, cam)
         with self.lock:
             if self.incidents:
-                self._hit_and_run([(cam.id, d) for cam, _, found in seen if cam.id in shared for d in found])
+                try:
+                    self._hit_and_run([(cam.id, d) for cam, _, found in seen if cam.id in shared for d in found])
+                except Exception as e:
+                    self._fault("hit-and-run alerts", e)
             self.mesh.tick(self.t)
+            self._flush()
+            self._tidy()
+
+    def _tidy(self):
+        """Drop alerts nobody answered and pictures older than the limits. Hold the lock."""
+        old = [a for i, a in enumerate(self.alerts) if self.t - a["t"] > FORGET or i < len(self.alerts) - MAX_ALERTS]
+        if old:
+            gone = {a["id"] for a in old}
+            self.alerts = [a for a in self.alerts if a["id"] not in gone]
+        for a in old:
+            self.log(action="alert_expired", alert=a["id"], cam=a["cam"], track=a["track"], rule=a["rule"])
+        self.expired += len(old)
+        if self.t - self.tidied < 60:
+            return
+        self.tidied = self.t
+        needed = self.mesh.claimed | {(a["cam"], a["track"]) for a in self.alerts}
+        for key in [k for k, t in self.crop_t.items() if self.t - t > self.crop_s and k not in needed]:
+            self.crops.pop(key, None), self.crop_t.pop(key)
+
+    def purge_audit(self):
+        """Delete audit entries older than retention.audit_days. Without that setting everything is kept."""
+        if self.audit_days is None or not self.audit.exists():
+            return
+        with self.lock:
+            lines, limit = self.audit.read_text(encoding="utf-8").splitlines(), time.time() - 86400 * self.audit_days
+            keep = [x for x in lines if json.loads(x)["at"] >= limit]
+            if len(keep) < len(lines):
+                new = self.audit.with_suffix(".new")
+                new.write_text("".join(x + "\n" for x in keep), encoding="utf-8")
+                os.replace(new, self.audit)
+                self.log(action="audit_purged", entries=len(lines) - len(keep), older_than_days=self.audit_days)
 
     def _hit_and_run(self, found):
         """Collisions and people leaving vehicles, from the shared ground positions of calibrated cameras."""
@@ -136,14 +248,16 @@ class Engine:
                 self._alert(max(views, key=lambda c: c.tracks[tid]["last"]), tid, e["rule"], e["reason"])
 
     def _alert(self, cam, tid, rule, reason=""):
-        tr = cam.tracks[tid]
-        self.alerts.append({"id": len(self.alerts) + 1, "cam": cam.id, "track": tid, "t": round(self.t, 1), "rule": rule,
+        tr, number = cam.tracks[tid], self.next_alert
+        self.next_alert += 1
+        self.log(action="alert", alert=number, cam=cam.id, track=tid, rule=rule, reason=reason)
+        self.alerts.append({"id": number, "cam": cam.id, "track": tid, "t": round(self.t, 1), "rule": rule,
                             "reason": reason, "kind": tr["kind"], "status": "pending", "seen": tr})
 
     def _detect(self, cam, frame):
         h, w = frame.shape[:2]
         found = []
-        for kind, conf, (x1, y1, x2, y2) in self.detector(frame):
+        for kind, conf, (x1, y1, x2, y2) in self.detector(frame, **({"size": cam.cfg["image_size"]} if "image_size" in cam.cfg else {})):
             box = x1, y1, x2, y2 = max(x1, 0), max(y1, 0), min(x2, w), min(y2, h)
             if y2 - y1 >= 64 and x2 - x1 >= 24:      # smaller than this cannot be identified
                 found.append({"kind": kind, "conf": conf, "box": box, "crop": frame[y1:y2, x1:x2], "emb": None,
@@ -161,8 +275,11 @@ class Engine:
         h, w = frame.shape[:2]
         # the vehicle model is heavy: a few looks per track are enough
         cars = [d for d in found if d["kind"] == "vehicle" and cam.tracks.get(d["id"], {"n": 0})["n"] % 10 < 3]
-        for d, e in zip(cars, self.embed("vehicle", [d["crop"] for d in cars])):
-            d["emb"] = e
+        try:
+            for d, e in zip(cars, self.embed("vehicle", [d["crop"] for d in cars])):
+                d["emb"] = e
+        except Exception as e:      # vehicles then go without a look, and are not matched between cameras; people are unaffected
+            self._fault("vehicle look model", e)
         owners, boxes = {}, {}
         with self.lock:
             for d in found:
@@ -170,25 +287,27 @@ class Engine:
                 tr = cam.tracks.setdefault(tid, {"sum": 0, "n": 0, "first": self.t, "area": 0, "kind": kind, "path": {}})
                 tr["n"], tr["last"] = tr["n"] + 1, self.t
                 if d["emb"] is not None:
-                    tr["sum"] = tr["sum"] + d["emb"]
+                    tr["sum"] = FADE * tr["sum"] + d["emb"]
                 if d["ground"]:
                     tr["path"][round(self.t, 2)] = self.site.where(tid)     # all cameras' evidence combined
                     if len(tr["path"]) > 100:
                         del tr["path"][min(tr["path"])]
-                tr["emb"] = tr["sum"] / np.linalg.norm(tr["sum"])
+                tr["emb"] = tr["sum"] / np.linalg.norm(tr["sum"]) if np.any(tr["sum"]) else None
+                self.crop_t[cam.id, tid] = self.t
                 if crop.shape[0] * crop.shape[1] > tr["area"]:
                     tr["area"] = crop.shape[0] * crop.shape[1]
                     self.crops.pop((cam.id, tid), None)
                     self.crops[cam.id, tid] = cv2.imencode(".jpg", crop)[1].tobytes()
                     if len(self.crops) > 5000:
-                        del self.crops[next(k for k in self.crops if k not in self.mesh.claimed)]
+                        old = next(k for k in self.crops if k not in self.mesh.claimed)
+                        del self.crops[old]
                 boxes[tid] = {"box": box, "size": (w, h)}
                 if tr["n"] >= MIN_OBS:
                     owners[tid] = self.mesh.observe(cam.id, tid, tr["kind"], tr["first"], self.t, tr["emb"], tr["path"])
                 x1, y1, x2, y2 = box
                 for rule in cam.rules.check(self.t, tid, kind, ((x1 + x2) / 2 / w, y2 / h)):
                     self._alert(cam, tid, rule)
-            for tid in [k for k, v in cam.tracks.items() if self.t - v["last"] > 900]:
+            for tid in [k for k, v in cam.tracks.items() if self.t - v["last"] > FORGET]:
                 del cam.tracks[tid]
                 cam.rules.forget(tid)
             cam.boxes = boxes
@@ -205,7 +324,7 @@ class Engine:
     def _open(self, cam_id, tid, reason, tr=None):
         tr = tr or self.cameras[cam_id].tracks[tid]
         case = self.mesh.open_case(cam_id, tid, tr["kind"], tr["first"], tr["last"], tr["emb"], reason, tr["path"])
-        self.log(action="open", case=case.id, cam=cam_id, track=tid, reason=reason)
+        self._flush()
         return case
 
     def mark(self, cam_id, x, y, reason="operator mark"):
@@ -229,7 +348,8 @@ class Engine:
                 raise KeyError(alert_id)
             if a["status"] == "pending":
                 a["status"] = "confirmed" if confirm else "dismissed"
-                self.log(action=a["status"], alert=a["id"], cam=a["cam"], rule=a["rule"])
+                self.alerts = [x for x in self.alerts if x is not a]
+                self.log("operator", action=a["status"], alert=a["id"], cam=a["cam"], track=a["track"], rule=a["rule"])
                 if confirm:
                     self._open(a["cam"], a["track"], a["rule"], a["seen"])     # still works if the track is gone
 
@@ -240,24 +360,32 @@ class Engine:
                 self.mesh.accept(case_id, cam, track, human=True)
             else:
                 self.mesh.reject(case_id, cam, track)
-            self.log(action="accept" if same else "reject", case=case_id, cam=cam, track=track)
+            self._flush()
 
     def close(self, case_id):
         with self.lock:
             self.mesh.close(case_id)
-            self.log(action="close", case=case_id)
+            self._flush()
 
     def state(self):
         def hop(cam, track, c):
             return {"cam": cam, "track": track, "first": round(c["first"], 1), "last": round(c["last"], 1), "p": round(c["p"], 2)}
+        def camera(c):
+            fps = c.rate(self.t)
+            return {"id": c.id, "lat": c.cfg["lat"], "lon": c.cfg["lon"], "offline": c.offline, "warning": c.warning,
+                    "fps": fps and round(fps, 1), "slow": fps is not None and fps < MIN_FPS and not c.done,
+                    "failing": self.t - c.failed < OFFLINE_AFTER}
+        with self.fault_lock:
+            faults = list(self.faults.values())
         with self.lock:
             return {
                 "t": round(self.t, 1),
-                "cameras": [{"id": c.id, "lat": c.cfg["lat"], "lon": c.cfg["lon"], "offline": c.offline}
-                            for c in self.cameras.values()],
+                "session": self.session, "map_tiles": self.map_tiles, "step_ms": self.took,
+                "cameras": [camera(c) for c in self.cameras.values()],
                 "links": [[a, b, round(d)] for a, n in self.graph.items() for b, d in n.items() if a < b],
-                "alerts": [{k: v for k, v in a.items() if k != "seen"} for a in self.alerts if a["status"] == "pending"][-50:],
-                "error": self.error,
+                "alerts": [{k: v for k, v in a.items() if k != "seen"} for a in self.alerts],
+                "alerts_expired": self.expired,
+                "faults": faults,
                 "cases": [{"id": c.id, "kind": c.kind, "reason": c.reason, "status": c.status,
                            "where": self._latlon(c.where()),
                            "watch": {b: [round(x) for x in win] for b, win in self.mesh.watching(c).items()},
@@ -277,16 +405,20 @@ class Engine:
 
     def run(self):
         start, live = time.time(), any(c.live for c in self.cameras.values())
+        self.log(action="start", cameras=list(self.cameras), auto=self.mesh.auto)
+        purged = -math.inf
         while live or not all(c.done for c in self.cameras.values()):
             began = time.time()
             if live:
                 self.t = began - start
             try:
+                if began - purged > 3600:
+                    purged = began
+                    self.purge_audit()
                 self.step()
-                self.error = None
             except Exception as e:      # one bad frame must not silently stop the tracking
-                self.error = f"{type(e).__name__}: {e}"
-                traceback.print_exc()
+                self._fault("engine", e)
+            self.took = round(1000 * (time.time() - began))
             if not live:
                 self.t += self.step_s
             if self.realtime:

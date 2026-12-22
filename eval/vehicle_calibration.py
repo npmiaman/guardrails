@@ -2,7 +2,7 @@
 Same method as market_mesh.py (class-balanced logistic fit; its logit is the log likelihood ratio).
 usage: .venv/bin/python -I eval/vehicle_calibration.py [write]   (write -> guardrails/calibration.json "vehicle")
 """
-import colorsys, json, sys
+import colorsys, sys
 from pathlib import Path
 import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
@@ -87,5 +87,5 @@ print("\nper-colour FMR at p=.99:", {k: f"{((c >= (np.log(99)-w[1])/w[0]) & imp 
 print("\nauto-follow cosine needed for posterior 0.9 given 1 true match among N candidates of similar look:")
 for N in (1, 10, 100, 1000): print(f"  N={N:<5} cos>={(np.log(9) + np.log(N) - w[1]) / w[0]:.3f}")
 if len(sys.argv) > 1 and sys.argv[1] == "write":
-    f = ROOT / "guardrails/calibration.json"; j = json.loads(f.read_text()) if f.exists() else {}
-    j["vehicle"] = [float(w[0]), float(w[1])]; f.write_text(json.dumps(j)); print("wrote", f)
+    sys.path.insert(0, str(ROOT)); from guardrails import calibration
+    calibration.save("vehicle", *w, "data/vehicles training vehicles (eval/vehicle_calibration.py)"); print("wrote", calibration.FILE)

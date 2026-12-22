@@ -4,18 +4,19 @@ Marks every person visible in the first 5 s, each in their own case, then asks a
 "where are they now?" and compares with the surveyed position. Detections are cached, so reruns take
 seconds; pass --fresh after changing the detector or embedder. usage: [heldout] [--fresh]
 """
-import hashlib, json, math, os, pickle, sys, time
+import hashlib, json, math, os, sys, time
 from collections import Counter, defaultdict
 import numpy as np
-sys.path.insert(0, ".")
+sys.path[:0] = [".", "eval"]
+import cache
 from guardrails.engine import CALIBRATION, Engine
 from guardrails.mesh import Mesh, Transit
 
 HELD = "heldout" in sys.argv
 DIR, NEAR = "data/wildtrack/heldout" if HELD else "data/wildtrack", 2.0
-CACHE, CONFIG = f"{DIR}/dets.pkl", f"{DIR}/cameras.json" if HELD else "demo/cameras.json"
+CACHE, CONFIG = f"{DIR}/dets.npz", f"{DIR}/cameras.json" if HELD else "demo/cameras.json"
 truth = json.load(open(f"{DIR}/positions.json"))
-cached = pickle.load(open(CACHE, "rb")) if os.path.exists(CACHE) and "--fresh" not in sys.argv else None
+cached = cache.load_looks(CACHE) if os.path.exists(CACHE) and "--fresh" not in sys.argv else None
 dets, embs = cached or ([], {})
 
 
@@ -37,7 +38,7 @@ def build_log():
         eng.step(); eng.t += eng.step_s
     if not cached:
         print(f"{(time.time() - t0) / len(dets) * 1000:.0f} ms per camera frame")
-        pickle.dump((dets, embs), open(CACHE, "wb"))
+        cache.save_looks(CACHE, dets, embs)
     return log, eng.graph, eng.mesh.site
 
 
@@ -81,11 +82,11 @@ def score(log, graph, site, auto):
 
 
 if __name__ == "__main__":
-    logfile = f"{DIR}/log.pkl"          # --replay: skip straight to scoring (after changing only mesh.py)
+    logfile = f"{DIR}/log.npz"          # --replay: skip straight to scoring (after changing only mesh.py)
     if "--replay" in sys.argv:
-        log, graph, site = pickle.load(open(logfile, "rb"))
+        log, graph, site = cache.load_log(logfile)
     else:
         log, graph, site = build_log()
-        pickle.dump((log, graph, site), open(logfile, "wb"))
+        cache.save_log(logfile, log, graph, site)
     for name, auto in (("tracker, no mesh", 1.1), ("mesh auto>=0.8", 0.8), ("mesh auto>=0.9", 0.9), ("mesh auto>=0.97", 0.97)):
         print(f"{name:16}", score(log, graph, site, auto))
