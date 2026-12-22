@@ -32,7 +32,7 @@ class Tracker:
                 if d["conf"] < 0.4:               # weak detections may continue a track, not start one
                     continue
                 out[b], self.next_id = self.next_id, self.next_id + 1
-                self.tracks[out[b]] = {"kind": d["kind"], "vel": np.zeros(2), "emb": d["emb"], "t": t, "pos": None}
+                self.tracks[out[b]] = {"kind": d["kind"], "vel": np.zeros(2), "emb": d["emb"], "t": t, "pos": None, "n": 0}
             k = self.tracks[out[b]]
             pos, scale = self._pos(d)
             if k["pos"] is not None and t > k["t"]:
@@ -40,7 +40,7 @@ class Tracker:
             if d["emb"] is not None and k["emb"] is not None:
                 e = 0.8 * k["emb"] + 0.2 * d["emb"]
                 k["emb"] = e / np.linalg.norm(e)
-            k.update(pos=pos, scale=scale, t=t, box=d["box"])
+            k.update(pos=pos, scale=scale, t=t, box=d["box"], n=k["n"] + 1)
         return out
 
     @staticmethod
@@ -59,7 +59,9 @@ class Tracker:
             return 1e3
         ratio = scale / k["scale"]
         off = np.linalg.norm(pos - k["pos"] - k["vel"] * dt) * m
-        sd = 0.3 + 0.8 * dt * (4 if k["kind"] == "vehicle" else 1)
+        # A vehicle may already be fast when first seen, but then it cannot dodge as a person can. Loose limits here
+        # made cars in a queue swap numbers (eval/traffic_tracking.py).
+        sd = 0.3 + 0.8 * dt * (1 if k["kind"] == "person" else 4 if k["n"] == 1 else 0.5)
         cost = 0.5 * (off / sd) ** 2 + 2 * abs(math.log(ratio))
         if d["emb"] is not None and k["emb"] is not None:
             slope, offset = self.calibration[k["kind"]]
