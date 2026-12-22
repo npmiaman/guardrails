@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from guardrails.mesh import HORIZON, Mesh, Transit, build_graph
+from guardrails.mesh import HORIZON, SETTLE, Mesh, Transit, build_graph
 from guardrails.rules import Rules
 
 # Four cameras in a line, about 98 m apart: A - B - C - D
@@ -87,3 +87,31 @@ def test_rules():
     assert r.check(0, 1, "vehicle", (0.8, 0.5)) == []
     assert r.check(1, 1, "vehicle", (0.5, 0.5)) == ["wrong_way"]
     assert r.check(2, 1, "vehicle", (0.3, 0.5)) == []
+
+
+def test_the_original_mark_never_changes(m):
+    """The followed track slowly turns into someone else (two people swapped numbers). The case must stay
+    tied to the person who was marked, or the stranger ends up as a perfect match."""
+    case = mark(m)
+    m.observe("A", 1, "person", 0, SETTLE, ME)
+    for i in range(1, 11):
+        look = (1 - i / 10) * ME + i / 10 * OTHER
+        m.observe("A", 1, "person", 0, SETTLE + i, look / np.linalg.norm(look))
+    assert case.last["emb"] @ OTHER > .99
+    assert case.look(ME) > .6 and case.look(OTHER) < .7        # was .3 and 1.0
+
+
+def test_a_mark_made_on_a_first_glimpse_improves_until_the_track_has_settled(m):
+    glimpse = np.array([0.8, 0.6])
+    case = m.open_case("A", 1, "person", 0, 1, glimpse, "test")
+    m.observe("A", 1, "person", 0, SETTLE, ME)
+    assert case.mark @ ME == 1
+    m.observe("A", 1, "person", 0, SETTLE + 1, OTHER)
+    assert case.mark @ ME == 1
+
+
+def test_closing_a_lost_case_keeps_how_it_ended(m):
+    case = mark(m)
+    m.tick(HORIZON + 1)
+    m.close(case.id)
+    assert case.status == "lost" and [(e["action"], e.get("changed", True)) for e in m.events] == [("open", True), ("lost", True), ("close", False)]

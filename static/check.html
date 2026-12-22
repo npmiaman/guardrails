@@ -1,0 +1,41 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Same person?</title>
+<style>
+ body{margin:0;font:16px/1.4 system-ui;background:#f3f5f8;color:#1b2330} main{max-width:1100px;margin:auto;padding:20px}
+ h1{font-size:22px;margin:0 0 4px} p{margin:4px 0 14px;color:#596579} .who,.opt{background:#fff;border-radius:8px;padding:10px}
+ .who{display:inline-block;border:3px solid #1d5fc4} .pics{display:flex;gap:4px} .who .pics img{height:210px} .opt .pics img{height:130px}
+ img{border-radius:4px;background:#dde2ea} #opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin:14px 0}
+ .opt{border:3px solid transparent;text-align:left;font:inherit;cursor:pointer;overflow:hidden} .opt[aria-pressed=true]{border-color:#118a4e;background:#e9f8f0}
+ small{color:#596579;display:block;margin-top:6px} .opt[aria-pressed=true] small::after{content:"  Same person";color:#0b6a3b;font-weight:600}
+ nav{position:sticky;bottom:0;background:#f3f5f8;padding:12px 0;display:flex;gap:10px;flex-wrap:wrap} nav button{font:600 16px system-ui;padding:10px 18px;border-radius:6px;border:1px solid #c6ceda;background:#fff;cursor:pointer}
+ nav .main{background:#1d5fc4;color:#fff;border-color:#1d5fc4} button:focus-visible{outline:3px solid #6ea2ea} pre{white-space:pre-wrap;background:#fff;padding:14px;border-radius:8px} li{margin:8px 0;font-size:18px}
+</style><main id="m">Loading</main>
+<script>
+const m = document.getElementById('m'), clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+let qs, ans, at = 0, picked = new Set();
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const pics = (p, n) => el('div', {className: 'pics'}, ...p.pictures.slice(0, n).map(x => el('img', {src: '/picture/' + encodeURIComponent(x), alt: ''})));
+const when = p => `${p.cam}, ${clock(p.first)} to ${clock(p.last)}`;
+async function save(value) {
+  const r = await fetch('/answer/' + at, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(value)});
+  if (!r.ok) return alert('Not saved. Is the program still running?');
+  ans[at] = value; at++; show();
+}
+function show() {
+  if (at >= qs.length) return done();
+  const q = qs[at]; picked = new Set(ans[at] || []); scrollTo(0, 0);
+  const next = el('button', {className: 'main', onclick: () => save([...picked])});
+  const label = () => next.textContent = picked.size ? `Next (${picked.size} chosen)` : 'None of them';
+  m.replaceChildren(el('h1', {textContent: 'Find this person'}), el('p', {textContent: `Person ${at + 1} of ${qs.length}. Look at clothes, build, hair and what they carry.`}),
+    el('div', {className: 'who'}, pics(q.mark, 4), el('small', {textContent: when(q.mark)})),
+    el('p', {textContent: 'Click everyone below who is the same person. There can be several, or none.', style: 'margin-top:14px'}),
+    el('div', {id: 'opts'}, ...q.options.map((o, i) => { const b = el('button', {className: 'opt', type: 'button', onclick: () => { picked.has(i) ? picked.delete(i) : picked.add(i); b.setAttribute('aria-pressed', picked.has(i)); label(); }}, pics(o, 3), el('small', {textContent: when(o)})); b.setAttribute('aria-pressed', picked.has(i)); return b; })),
+    el('nav', {}, next, el('button', {textContent: 'I cannot tell', onclick: () => save(null)}), ...(at ? [el('button', {textContent: 'Back', onclick: () => { at--; show(); }})] : []), el('button', {textContent: 'Show the score so far', onclick: done})));
+  label();
+}
+async function done() {
+  const r = await (await fetch('/result')).json();
+  m.replaceChildren(el('h1', {textContent: r.answered ? 'How it does on your cameras' : 'No answers yet'}), el('ul', {}, ...(r.answered ? r.verdict.map(v => el('li', {textContent: v})) : [])), el('pre', {textContent: r.text}),
+    el('nav', {}, el('button', {className: 'main', textContent: at < qs.length ? 'Go on' : 'Start from the first person', onclick: () => { if (at >= qs.length) at = 0; show(); }})));
+}
+fetch('/questions').then(r => r.json()).then(d => { qs = d.questions; ans = d.answers; at = qs.findIndex((_, i) => !(i in ans)); if (at < 0) at = qs.length; show(); });
+</script></html>
