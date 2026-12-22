@@ -16,9 +16,25 @@ Each step, camera by camera:
    7 m/s, looking like the track, and seen in the last 0.6 s.
 4. Anything left with confidence of 0.4 or more starts a new track.
 
+How easily something counts as new depends on how common new things are: `NEW` in `site.py`, 0.03 per m² for people in a crowd and
+0.002 for vehicles. With 0.03 for both, a vehicle whose speed was not known yet got a new number at every picture: always at 2
+pictures a second, and at 5 a second when far away. 0.002 was chosen by reasoning (vehicles are large and few), not fitted.
+
 A person unseen for 5 s (a vehicle for 3 s) is dropped. If they come back, the mesh reconnects them.
 
 A box with no usable ground position gets no number in a calibrated camera, so it cannot be followed.
+
+## Vehicle types
+A camera with `"vehicle_types": true` finds vehicles with IISc's UVH-26 model, which tells 14 Indian types apart. People
+still come from the ordinary detector, which also takes over the vehicles, untyped, if the second model fails.
+- One frame's type flickers, so every frame votes, weighted by confidence, and the track carries the winner. The
+  camera view and `/state` (alerts, cases, sightings) show it. Calibrated cameras share track numbers, so they vote together.
+- The type is information for the operator. Matching uses only "vehicle", and vehicles are still never followed automatically.
+- Typed vehicles are kept down to 32 px tall, for naming. Only from 64 px, three times, are they offered as matches.
+- `Engine.vote(cam, track, "model", name, weight)` is where a make-and-model recogniser adds its opinion.
+
+In a camera without ground calibration, a vehicle seen before may be 0.3 m plus 0.4 m per second from where its speed
+puts it (one standard deviation), and a new one eight times that per second, because its speed is not known yet.
 
 ## Requirements
 - Walking or running up to 5 m/s, at 2, 3 or 5 frames a second, through a crowd of 25: the same number
