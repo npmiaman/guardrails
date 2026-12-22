@@ -1,4 +1,7 @@
+import json
 from types import SimpleNamespace
+
+import pytest
 
 from guardrails.engine import Engine
 from guardrails.incidents import Incidents
@@ -26,3 +29,11 @@ def test_driver_who_gets_out_after_a_hit_is_offered_to_the_operator():
         e._hit_and_run(found)
     assert [(a["rule"], a["track"]) for a in e.alerts] == [("collision", 1), ("left_vehicle", 3), ("fled", 3)]
     assert all(a["reason"] and a["status"] == "pending" for a in e.alerts)
+
+
+def test_camera_names_in_any_script_are_read_correctly(tmp_path):
+    """Windows would otherwise read the config in its own code page. Fails at the missing video, before any model loads."""
+    cam = {"id": "कैमरा é", "lat": 0, "lon": 0, "source": "missing.mp4"}
+    (tmp_path / "c.json").write_text(json.dumps({"cameras": [cam]}, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="कैमरा é: cannot open"):
+        Engine(tmp_path / "c.json")

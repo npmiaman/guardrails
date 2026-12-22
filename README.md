@@ -7,8 +7,8 @@ Research prototype, non-commercial. A human confirms every alert. No face recogn
 
 ## Set it up
 You need Python 3.12, `git`, `curl`, `ffmpeg`, about 5 GB of free disk and ideally 16 GB of memory. Built
-and tested on an Apple Silicon Mac. It should use an NVIDIA GPU on Linux, but that is untested. The setup
-scripts do not run on plain Windows; use WSL (also untested).
+on an Apple Silicon Mac, and also tested on Windows 11 with an NVIDIA GPU: see the Windows notes in
+[AGENTS.md](AGENTS.md#commands), and run `get_weights.sh` in Git Bash. Linux is untested.
 
 ```sh
 git clone https://github.com/npmiaman/guardrails.git && cd guardrails

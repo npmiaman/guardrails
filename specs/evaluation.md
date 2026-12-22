@@ -29,7 +29,7 @@ How to read these:
 ## Getting data and weights
 | What | How |
 |---|---|
-| Models | `./get_weights.sh` |
+| Models | `./get_weights.sh` (Windows: run it in Git Bash, after creating `.venv`) |
 | WILDTRACK | `python eval/get_wildtrack.py`, again with `heldout`, then `python eval/get_ground.py` |
 | Market-1501 | [Lekim89/market1501](https://huggingface.co/datasets/Lekim89/market1501), unpacked into `data/market/`, then `python eval/market_features.py` |
 

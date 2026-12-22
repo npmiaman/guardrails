@@ -73,7 +73,7 @@ class Camera:
 class Engine:
     def __init__(self, config_path, step_s=0.2, realtime=True):
         path = Path(config_path).resolve()
-        cfg = json.loads(path.read_text())
+        cfg = json.loads(path.read_text(encoding="utf-8"))
         origin = cfg["cameras"][0]["lat"], cfg["cameras"][0]["lon"]
         self.cameras = {c["id"]: Camera(c, path.parent, origin) for c in cfg["cameras"]}
         self.detector = Detector()

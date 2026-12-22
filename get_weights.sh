@@ -28,4 +28,5 @@ get plate_ocr/cct_s_v2_global_plate_config.yaml \
   0335c74a305173bb6f393efed0fde03cadeaa0b649ed8e19f431016d8232d0a6 \
   https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_s_v2_global_plate_config.yaml
 # The person model is published as a Python pickle. Keep only its tensors.
-[ -f weights/osnet_ain_msmt17_safe.pt ] || .venv/bin/python eval/convert_osnet.py
+py=.venv/bin/python; [ -x "$py" ] || py=.venv/Scripts/python.exe    # Windows
+[ -f weights/osnet_ain_msmt17_safe.pt ] || "$py" eval/convert_osnet.py

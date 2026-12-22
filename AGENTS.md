@@ -28,6 +28,19 @@ python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python eval/dashboard_e2e.py <screenshot dir>    # real Chrome; server must be running
 ```
 
+On Windows, use `.venv\Scripts\python` wherever these files say `.venv/bin/python` or just `python`, and
+set up with (PowerShell; the second line is the PyTorch build for NVIDIA GPUs, skip it without one):
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+.venv\Scripts\python -m pip install -r requirements.txt
+```
+
+The dataset scripts also need `ffmpeg` on the PATH (Windows: `winget install Gyan.FFmpeg`).
+
+Keep the project out of OneDrive and similar synced folders: `.venv/`, `weights/` and `data/` are several GB.
+
 `data/`, `weights/` and videos are not in git. See "Getting data and weights" in
 [specs/evaluation.md](specs/evaluation.md).
 
