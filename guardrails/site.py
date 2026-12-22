@@ -94,7 +94,7 @@ class Site:
         for cam in sorted(views, key=sure):
             dets = [d for d in views[cam] if d["ground"]]
             ids = list(self.tracks)
-            gain = np.array([[self._gain(self.tracks[i], d, cam) for d in dets] for i in ids]).reshape(len(ids), len(dets))
+            gain = self._gains(ids, dets, cam)
             for a, b in zip(*linear_sum_assignment(-np.maximum(gain, 0))):
                 if gain[a, b] > 0:
                     self._join(ids[a], dets[b], cam, t)
@@ -103,7 +103,7 @@ class Site:
             # this grabs lookalikes (held-out WILDTRACK fell from 98.8% to 89.1%).
             ids = [i for i, k in self.tracks.items() if 0 < t - k["t"] <= SPRINT and k["looks"]]
             rest = [d for d in dets if d.get("id") is None and d["emb"] is not None]
-            gain = np.array([[self._gain(self.tracks[i], d, cam, t) for d in rest] for i in ids]).reshape(len(ids), len(rest))
+            gain = self._gains(ids, rest, cam, t)
             for a, b in zip(*linear_sum_assignment(-np.maximum(gain, 0))):
                 if gain[a, b] > 0:
                     self.tracks[ids[a]]["P"] += self._burst(self.tracks[ids[a]], t)
@@ -122,25 +122,35 @@ class Site:
         v, dt = (TOP[k["kind"]] / 2) ** 2, min(t - k["t"], 1.5)
         return v * np.kron([[dt * dt, dt], [dt, 1]], np.eye(2))
 
-    def _gain(self, k, d, cam, burst_t=None):
-        """Log odds that d is this track rather than something new."""
-        if k["kind"] != d["kind"]:
-            return -1e3
-        x, y, s = d["ground"]
-        S = k["P"][:2, :2] + np.eye(2) * s * s
-        if burst_t is not None:
-            S = S + self._burst(k, burst_t)[:2, :2]
-        e = np.array([x, y]) - k["x"][:2]
-        g = -0.5 * float(e @ np.linalg.solve(S, e)) - math.log(2 * math.pi * math.sqrt(np.linalg.det(S)) * NEW)
-        if d["emb"] is not None and k["looks"]:
-            slope, offset = self.calibration[k["kind"]]
-            look = k["looks"].get(cam)
-            sim = float(look @ d["emb"]) if look is not None else max(float(v @ d["emb"]) for v in k["looks"].values())
+    def _gains(self, ids, dets, cam, burst_t=None):
+        """Log odds that each detection (column) is each track (row) rather than something new."""
+        out = np.full((len(ids), len(dets)), -1e3)
+        for kind in {d["kind"] for d in dets}:
+            rows = [r for r, i in enumerate(ids) if self.tracks[i]["kind"] == kind]
+            cols = [c for c, d in enumerate(dets) if d["kind"] == kind]
+            if rows:
+                out[np.ix_(rows, cols)] = self._same_kind([self.tracks[ids[r]] for r in rows], [dets[c] for c in cols], kind, cam, burst_t)
+        return out
+
+    def _same_kind(self, tracks, dets, kind, cam, burst_t):
+        P = np.stack([k["P"][:2, :2] + (0 if burst_t is None else self._burst(k, burst_t)[:2, :2]) for k in tracks])[:, None]
+        g = np.array([d["ground"] for d in dets], float)
+        s2 = g[:, 2] ** 2
+        a, b, c, d = P[..., 0, 0] + s2, P[..., 0, 1], P[..., 1, 0], P[..., 1, 1] + s2      # the 2x2 covariance, one per pair
+        x, y = np.moveaxis(g[:, :2] - np.stack([k["x"][:2] for k in tracks])[:, None], -1, 0)
+        det = a * d - b * c
+        out = -0.5 * (d * x * x - (b + c) * x * y + a * y * y) / det - np.log(2 * math.pi * np.sqrt(det) * NEW)
+        rows, cols = [r for r, k in enumerate(tracks) if k["looks"]], [n for n, d in enumerate(dets) if d["emb"] is not None]
+        if rows and cols:
+            # a track's look in this camera, or else its best match among the other cameras
+            looks = [[k["looks"][cam]] if cam in k["looks"] else list(k["looks"].values()) for k in (tracks[r] for r in rows)]
+            first = np.cumsum([0] + [len(v) for v in looks[:-1]])
+            sim = np.maximum.reduceat(np.stack([v for vs in looks for v in vs]) @ np.stack([dets[n]["emb"] for n in cols]).T, first)
+            slope, offset = self.calibration[kind]
             llr = slope * sim + offset
-            if burst_t is not None and llr < 1:
-                return -1e3
-            g += LOOKS * float(np.clip(llr, -10, 6))
-        return g
+            pairs = np.ix_(rows, cols)
+            out[pairs] = np.where((burst_t is not None) & (llr < 1), -1e3, out[pairs] + LOOKS * np.clip(llr, -10, 6))
+        return out
 
     def _join(self, i, d, cam, t, fresh=False):
         k = self.tracks[i]

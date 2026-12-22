@@ -16,7 +16,9 @@ URL = "https://www.dropbox.com/scl/fi/yfqjsd15k91ln71l26gik/VeRi_CARLA_dataset.z
 SIZE = 2529020889; TRAIN_BYTES = 1_000_000_000
 
 def curl(a, b, out):
-    subprocess.run(["curl", "-sL", "--retry", "3", "-C", "-", "-r", f"{a}-{b}", "-o", str(out), URL], check=True)
+    part = out.with_name(out.name + ".part")     # so an interrupted download never looks finished
+    subprocess.run(["curl", "-sfL", "--retry", "3", "-r", f"{a}-{b}", "-o", str(part), URL], check=True)
+    part.replace(out)
 
 def directory():
     p = RAW / "cd.bin"

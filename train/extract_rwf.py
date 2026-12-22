@@ -7,7 +7,7 @@ m,d=feats.load_backbone()
 meta=[]
 n=0
 for p in sorted(glob.glob(R+"/raw_rwf/RWF-2000 Sliced/*/*/*.avi")):
-    parts=p.split("/"); split=parts[-3]; cls=parts[-2]; name=os.path.basename(p)[:-4]
+    p=p.replace(os.sep,"/"); parts=p.split("/"); split=parts[-3]; cls=parts[-2]; name=os.path.basename(p)[:-4]
     vid=f"rwf_{split}_{cls}_{name}"
     o=f"{R}/feats/{vid}.npy"
     grp=name.rsplit("_",1)[0]
@@ -17,4 +17,4 @@ for p in sorted(glob.glob(R+"/raw_rwf/RWF-2000 Sliced/*/*/*.avi")):
     if len(fr)<4: continue
     np.save(o,feats.embed(fr,m,d)); n+=1
 print("new",n,"total",len(meta))
-json.dump(meta,open(R+"/meta_rwf.json","w"))
+json.dump(meta,open(R+"/meta_rwf.json","w",encoding="utf-8"))
