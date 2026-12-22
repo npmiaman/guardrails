@@ -23,34 +23,79 @@ JSON file, see `demo/cameras.json`.
 
 | Key | Meaning |
 |---|---|
-| `cameras[].id`, `lat`, `lon`, `source` | Required. Source is a file next to the config, a stream URL or a device number |
-| `cameras[].homography` | Optional 3x3, image pixels to ground metres |
-| `cameras[].ground_points` | Optional instead: at least 4 of `[pixel x, pixel y, lat, lon]` on the ground |
+| `cameras[].id`, `lat`, `lon`, `source` | Required. Source is a file next to the config, a stream URL or a device number. `${NAME}` in it is read from the environment |
+| `cameras[].ground_points` | Optional, and the best way to calibrate: at least 4 of `[pixel x, pixel y, lat, lon]` on the ground |
+| `cameras[].homography` | Optional instead: 3x3, image pixels to ground metres, in the frame described below |
+| `cameras[].image_size` | Optional, default 1600: long side given to the detector. Smaller is faster and misses people far away |
 | `cameras[].rules` | Optional alert rules, see [detection.md](detection.md) |
 | `neighbours` | Links per camera, default 3 |
 | `max_link_m` | Longest link, default 800 |
 | `links` | `[a, b, metres]`, for when the road is longer than the straight line |
 | `incidents` | `true` turns on experimental hit-and-run alerts, default off. Needs ground-calibrated cameras |
 | `auto` | Probability needed to follow without asking, default 0.9 |
+| `map_tiles` | Street map address, such as `https://tile.openstreetmap.org/{z}/{x}/{y}.png`. Default none, because loading it tells that server where the cameras are |
+| `retention` | `crops_minutes` (default 60) and `audit_days` (default: keep everything). See [privacy.md](privacy.md) |
+
+**Camera passwords** do not belong in the config. Write `"rtsp://user:${CAM1_PASSWORD}@10.0.0.5/stream"` and set
+`CAM1_PASSWORD` where the server runs; special characters are escaped for you. A missing variable stops the start.
+
+**The ground frame** is metres, with x pointing east and y pointing north, and its origin at the `lat`, `lon` of the *first*
+camera in the list. A homography made in any other frame (a site plan, a dataset) still tracks people correctly between
+cameras that share it, but puts them in the wrong place on the map. Prefer `ground_points`, which cannot get this wrong. To
+turn points into a homography yourself, convert each lat/lon with `to_metres` in `guardrails/site.py` and pass the pairs to
+`cv2.findHomography`. On start, a camera whose picture lands more than 50 m from the camera gets a warning on the
+dashboard; smaller mistakes are not noticed. The demo's homographies are in WILDTRACK's own frame, so its map is only a sketch.
 
 Ground calibration is what makes crowds work. Calibrate every camera that can be.
 
 ## HTTP API
 | Call | Does |
 |---|---|
-| `GET /state` | Time, cameras, links, pending alerts (last 50), cases (open ones first kept, 30 at most), last error |
+| `GET /state` | Time, cameras, links, all waiting alerts and how many expired, cases (open ones first kept, 30 at most), faults, and each camera's frame rate and health |
 | `GET /view/{cam}` | Latest annotated frame |
 | `GET /crop/{cam}/{track}` | Best picture of a track |
 | `POST /mark/{cam}?x=&y=` | Follow whoever is at, or just beside, that point (0..1). `case` is null if nobody is |
 | `POST /alerts/{id}?confirm=` | Confirm and follow, or dismiss |
 | `POST /cases/{id}/judge?cam=&track=&same=` | Yes or no to a sighting |
 | `POST /cases/{id}/close` | Stop following |
+| `POST /errors/acknowledge` | The operator has seen the faults. One that is still happening comes back |
 
 Unknown items return 404; a sighting that can no longer be accepted returns 409. Requests must be
 addressed to `127.0.0.1` or `localhost`, and POSTs from another website's page are refused.
 
+## When something fails
+A failing camera or model does not stop the others. If the vehicle look model fails, vehicles are still tracked but not
+matched between cameras. The dashboard names the part, the error and how often it happened, until the operator presses
+"Seen it", and marks a camera as failing. It also shows each camera's frame rate, and says so below 2 a second, the slowest
+the tracker is tested at.
+
+An alert nobody answers expires after 15 minutes, when its track is forgotten too. At most 200 wait at once. The dashboard
+says how many expired, and the audit log has each one.
+
+## Audit log
+`audit.log`, next to the config: one JSON object per line. `session` is different for every run; case, alert and track
+numbers are only unique together with it. `by` is `operator` or `system`, and `who` stays `unauthenticated` until there is a
+login.
+
+| `action` | Meaning |
+|---|---|
+| `start` | A run began, with its cameras |
+| `alert`, `alert_expired` | Raised by the system; nobody answered |
+| `confirmed`, `dismissed` | The operator's answer |
+| `open`, `close`, `lost` | A case began, was closed, or had no sighting for 600 s |
+| `accept` | The case moved to another track. Has `from_cam`, `p`, and the `look` and `fit` that gave it |
+| `same_track` | Another calibrated camera sees the same track |
+| `reject` | The operator said no. `dropped` is how many sightings that removed |
+| `error`, `acknowledge`, `audit_purged` | Faults, and entries removed by age |
+
+An operator action that had no effect is still logged, with `"changed": false`.
+
+## Remote access
+Not supported. There is no login, so `server.py` refuses to listen on any address but this machine's own. Do not work
+around that with a proxy or tunnel: whoever reaches the port can follow people. It needs per-operator login and roles first.
+
 ## Not built
-- Login, roles, remote access, encryption of stored data, a retention policy
+- Login, roles, remote access, encryption of stored data
 - Storage: cases and tracks are lost on restart. Only the audit log is on disk
 - Running parts on several machines
-- Hit-and-run detection, crime clips and number plates in the live engine
+- Crime clips and number plates in the live engine

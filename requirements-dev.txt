@@ -1,0 +1,5 @@
+# For the tests and eval/dashboard_e2e.py. The system itself runs without these.
+-r requirements.txt
+pytest==9.2.0
+playwright==1.66.1
+httpx2==2.18.1
